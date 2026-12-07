@@ -28,21 +28,8 @@
     </div>
   </template>
 
-  <template id="game-books" data-title="Shelf Help" data-width="520" data-height="640">
-    <div class="controls">
-      <button data-action="left" aria-label="Move left">◀</button>
-      <button data-action="right" aria-label="Move right">▶</button>
-      <button data-action="cw" aria-label="Rotate">⟳</button>
-      <button data-action="down" aria-label="Soft drop">▼</button>
-      <button data-action="drop" aria-label="Hard drop">⤓</button>
-      <button data-action="hold" aria-label="Hold" class="small">Hold</button>
-    </div>
-    <div class="hint">
-      <p><strong>Fill a whole shelf with books to clear it!</strong></p>
-      <p>← → move · ↑ / X rotate · Z rotate back · ↓ soft drop · Space hard drop · C hold · P pause · M mute</p>
-      <p><button id="mute">Sound: on</button></p>
-    </div>
-  </template>
+  <!-- (no instructions under it: they're on its own How to play page) -->
+  <template id="game-shelfhelp" data-title="Shelf Help" data-width="520" data-height="640"></template>
 
   <template id="game-catch" data-title="Bookmark Catch" data-width="640" data-height="480">
     <div class="hint">
@@ -154,6 +141,7 @@
       canvas.height = +d.height;
       if (d.label) canvas.setAttribute("aria-label", d.label);
       document.body.appendChild(tpl.content.cloneNode(true));
+      playStudioCard(canvas); // every game opens with the library's "presents" card (see common.js)
 
       // a game's own web font, if it has one (data-font: a Google Fonts css2 family spec)
       if (d.font) {

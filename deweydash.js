@@ -96,24 +96,38 @@ const SWOOP_COLOR = "#e07b39";
 // up to head height (duck them). Which one, you can't tell until then.
 const DIVE_CHANCE = 0.35; // share of (non-swooping) flyers that dive
 const DIVE_START = -40; // their underside's height as they come in, up above the top of the screen
-const DIVE_EXTRA = 0.35; // px per ms faster than the floor, swooping in (until it levels off)
 const DIVE_HOLD = FLOOR - 16; // …levelled off, undecided: in the way of a standing book and a ducking one
 const DIVE_LOW = FLOOR - 2, // committed low: right on the floor (jump it)
   DIVE_HIGH = FLYER_BOTTOM; // committed high: at head height (duck under it)
-const DIVE_COMMIT = 240; // px in front of the book where it commits…
-const DIVE_SETTLE = 80; // …and how far it flies getting there
-const DIVE_LEVEL = DIVE_COMMIT + 30; // where it has levelled off (swooping in fast until then)
+// They rush in faster than the floor, at one steady pace the whole way (swooping down, levelled
+// off and committed alike). So it's still fair, they commit the same time before reaching the book
+// whatever their pace: farther out the faster they come. (On a narrow screen there isn't room for
+// that and a swoop, so they come in slower there: see diveFlight.)
+const DIVE_EXTRA = 0.3; // px per ms faster than the floor, at most
+const DIVE_COMMIT_MS = 800; // ms before reaching the book that it commits (low or high)…
+const DIVE_SETTLE_SHARE = 1 / 3; // …and the share of that it takes getting there
+const DIVE_SWOOP_ROOM = 100; // the least room it has for swooping down, before it commits
+// How a diver spawned now flies: its pace over the floor's (extra, px per ms), and how far in front
+// of the book it commits, has settled (low or high) and has levelled off.
+function diveFlight() {
+  const floor = baseSpeed,
+    enter = W - (player.x + player.w),
+    pace = Math.max(floor, Math.min(floor + DIVE_EXTRA, (enter - DIVE_SWOOP_ROOM) / DIVE_COMMIT_MS)),
+    commit = pace * DIVE_COMMIT_MS;
+  return { extra: pace - floor, commit, settle: commit * DIVE_SETTLE_SHARE, level: commit + 30 };
+}
 // A diver's underside, by how far in front of the book it is (d: now, unless asked about another spot).
 function diveBottom(o, d = o.x - (player.x + player.w)) {
-  if (d > DIVE_COMMIT) {
+  const { commit, settle, level } = o.dive;
+  if (d > commit) {
     // swooping down out of the sky from where it comes into view: steeply at first, then pulling
     // out of the dive in a curve as it levels off
     const enter = W - (player.x + player.w),
-      p = Math.min(1, Math.max(0, (enter - d) / Math.max(1, enter - DIVE_LEVEL))),
+      p = Math.min(1, Math.max(0, (enter - d) / Math.max(1, enter - level))),
       e = 1 - Math.pow(1 - p, 2.6);
     return DIVE_START + (DIVE_HOLD - DIVE_START) * e;
   }
-  const q = Math.min(1, (DIVE_COMMIT - d) / DIVE_SETTLE),
+  const q = Math.min(1, (commit - d) / settle),
     e = q * q * (3 - 2 * q);
   return DIVE_HOLD + ((o.dive.low ? DIVE_LOW : DIVE_HIGH) - DIVE_HOLD) * e;
 }
@@ -1004,7 +1018,8 @@ function jump() {
   if (player.onGround) {
     jumpCount++;
     player.onGround = false;
-    if (standingOn && standingOn.kind === "couch") {
+    if (standingOn && (standingOn.kind === "couch" || standingOn.bouncy)) {
+      // (or anything else `bouncy`: Story Mode's springy tree limb, see spawnSpringLimb)
       // a bounce off the cushions: higher (as high as there's room for), floatier, with a flip
       const rise =
         ((JUMP_VELOCITY * JUMP_VELOCITY) / (2 * GRAVITY)) * COUCH_RISE; // (the view follows it up)
@@ -1053,6 +1068,20 @@ function updatePlayer(dt) {
   const prevBottom = player.y + player.h;
   player.vy += gravity * dt;
   player.y += player.vy * dt;
+  // Something overhead with an underside to bump your head on (`overhead`: its underside's y, over
+  // its width; Story Mode's snagged-page limb): jumping up into it stops the jump there, and it
+  // shakes (see storyBonk).
+  if (player.vy < 0)
+    for (const o of obstacles) {
+      if (o.overhead == null || o.bonked) continue;
+      const over = player.x + 8 < o.x + o.w && player.x + player.w - 8 > o.x;
+      if (over && player.y < o.overhead && prevBottom - player.h >= o.overhead - 1) {
+        player.y = o.overhead;
+        player.vy = 0;
+        player.bounce = null;
+        if (typeof storyBonk === "function") storyBonk(o);
+      }
+    }
   // What's under the book: the floor, or the top of a piece of furniture it was above
   // (or standing on) a moment ago. Run off the end and there's nothing under it, so it drops.
   let support = GROUND_Y;
@@ -1209,11 +1238,11 @@ function spawnFlyer() {
   if (swoop) o.y = swoopBottom(o) - h;
   else if (has("dive") && Math.random() < chance("dive", DIVE_CHANCE)) {
     // comes down out of the sky; low or high, it doesn't show until it commits (see diveBottom)
-    o.dive = { low: Math.random() < 0.5 };
+    o.dive = { low: Math.random() < 0.5, ...diveFlight() };
     o.y = DIVE_START - h;
-    // it swoops in faster than the floor until it levels off: a head start, off past the right
-    // edge, so it still levels off just when it would have at the floor's pace (like a dart's)
-    o.x += (DIVE_EXTRA * (W + 10 - (player.x + player.w) - DIVE_LEVEL)) / speed;
+    // it rushes in faster than the floor: a head start, off past the right edge, so it still
+    // reaches the book just when it would have at the floor's pace (like a dart)
+    o.x += (o.dive.extra * (W + 10 - (player.x + player.w))) / baseSpeed;
   } else if (has("charge") && Math.random() < chance("charge", CHARGE_CHANCE)) {
     const [a, b] = CHARGE_DELAY_MS;
     o.charge = { t: 0, at: a + Math.random() * (b - a) }; // t: ms on screen
@@ -1242,6 +1271,7 @@ function updateObstacles(dt) {
   for (const o of obstacles) {
     o.x -= dx;
     for (const b of o.books) b.x -= dx;
+    if (o.moving) storyMoveObstacle(o, dt); // (Story Mode's things that move by themselves: a squirrel, a rolling sweetgum ball)
     if (o.type === "flyer") {
       if (o.flock) o.x -= FLOCK_EXTRA * dt;
       o.y =
@@ -1255,7 +1285,7 @@ function updateObstacles(dt) {
                 ? diveBottom(o) - o.h
                 : FLYER_BOTTOM - o.h + Math.sin(runTime * 0.006 + o.phase) * 2;
       if (o.dart) o.x -= DART_EXTRA * dt;
-      if (o.dive) o.x -= DIVE_EXTRA * Math.min(1, Math.max(0, (o.x - (player.x + player.w) - DIVE_LEVEL) / 60)) * dt; // (swooping in, easing off as it levels out)
+      if (o.dive) o.x -= o.dive.extra * dt; // (rushing in, at the same pace the whole way)
       if (o.charge && o.x < W) {
         o.charge.t += dt;
         const { into, winding, charging } = chargeState(o);
@@ -1267,7 +1297,7 @@ function updateObstacles(dt) {
       }
     }
   }
-  obstacles = obstacles.filter((o) => o.x + o.w > -20);
+  obstacles = obstacles.filter((o) => o.x + o.w + (o.tail || 0) > -20); // (`tail`: drawn that far past its end, like a tree's trunk)
 
   // Spawn based on distance so gaps stay jumpable as speed rises.
   nextSpawn -= dx;
@@ -1285,6 +1315,7 @@ function updateObstacles(dt) {
         : storySpawnPiece(placed),
     );
     if (placed.toy) storyToyOn(obstacles[obstacles.length - 1], placed.toy); // (a toy sitting on it, to jump from up there)
+    if (p.after) p.after(); // (anything a piece does once its pages are out: see spawnSnag)
     story.placedOut++;
     nextSpawn =
       p.w +
@@ -1881,12 +1912,18 @@ function hits(o) {
   if (o.steps) return false; // (a stepped platform is climbed, never run into: see updatePlayer)
   const p = playerBox();
   if (o.type === "gate") return gateHits(o, p); // (Story Mode's parking gate: only its swinging arm)
+  if (o.custom) return storyHits(o, p); // (Story Mode's pieces with their own shapes: see storyHits)
   // furniture only counts if you run into its side: standing on top is fine
   if (o.type === "platform" && p.y + p.h <= o.y + 6) return false;
   const pad = 6; // forgiving hitbox
-  // the low table is open underneath: only its top is solid
+  // the low table is open underneath: only its top is solid (and anything else with a `slab`:
+  // only that much of its top is solid, open underneath)
   const bottom =
-    o.type === "platform" && o.kind === "table" ? o.y + TABLE_SLAB : o.y + o.h;
+    o.type === "platform" && o.kind === "table"
+      ? o.y + TABLE_SLAB
+      : o.slab != null
+        ? o.y + o.slab
+        : o.y + o.h;
   return (
     p.x + pad < o.x + o.w &&
     p.x + p.w - pad > o.x &&
@@ -2079,7 +2116,11 @@ function placePickups(o, airTime) {
 
 function updatePickups(dt) {
   const dx = speed * dt;
-  for (const b of pickups) b.x -= dx;
+  for (const b of pickups) {
+    b.x -= dx;
+    // (falling: shaken loose from where it was caught, it drifts down at its own pace: see storyBonk)
+    if (b.fall) b.y = Math.min(b.fall.to, b.y + b.fall.vy * dt);
+  }
   const p = playerBox();
   const using = power && power.type;
   if (using === "magnet") {
@@ -2088,6 +2129,7 @@ function updatePickups(dt) {
       pcy = p.y + p.h / 2;
     for (const b of pickups) {
       if (b.kind !== "page" && b.kind !== "bookmark") continue;
+      if (b.stuck) continue; // (caught up in a tree: it has to be shaken loose first)
       const bx = b.x + b.w / 2,
         by = b.y + b.h / 2;
       if (bx < pcx - 60 || bx > pcx + MAGNET_RANGE) continue;
@@ -2102,6 +2144,7 @@ function updatePickups(dt) {
   const mult = using === "speed" ? 2 : 1; // speed reading: pages count double
   pickups = pickups.filter((b) => {
     if (b.x + b.w < -10) return false;
+    if (b.stuck) return true; // (out of reach until it's shaken loose)
     const touching =
       p.x < b.x + b.w && p.x + p.w > b.x && p.y < b.y + b.h && p.y + p.h > b.y;
     if (!touching) return true;
@@ -2408,7 +2451,8 @@ function update(dt) {
     const using = power && power.type;
     if (hit) {
       // furniture and bookshelves (the book tunnels) are solid: running into one ends the run
-      const solid = hit.type === "platform" || hit.type === "tunnel";
+      // (but not anything `soft`, like a tree limb: that's a bump)
+      const solid = (hit.type === "platform" && !hit.soft) || hit.type === "tunnel";
       if (using === "speed" && hit.type === "flyer")
         knockAway(hit); // speed reading only clears flying books
       else if (using === "shield") blockHit();
@@ -3755,7 +3799,7 @@ function frame(now) {
     distance += START_DRIFT * dt;
     // the title animates once the screen is fully showing (after the iris opens)
     if (intro) updateIntro(dt);
-    if (!intro || introTime >= INTRO_TITLE_AT) updateTitle(dt);
+    if (!intro || (!studioCard.playing && introTime >= INTRO_TITLE_AT)) updateTitle(dt);
   }
   ctx.save();
   ctx.scale(RES, RES);
@@ -4330,9 +4374,75 @@ function drawBackground() {
     R(s - 13, 0, 26, FLOOR, "#d3d8de");
     R(s + 7, 0, 6, FLOOR, "#b9bfc7");
   }
-  // push the scenery back a touch so the obstacles and pages pop
-  R(0, 0, W, FLOOR, "rgba(20, 14, 10, 0.12)");
+  sceneryVeil(false);
+}
+// Push the scenery back so what's in play stands out from it: first a haze, which takes some of
+// its contrast and colour (so nothing in it is ever quite as dark or as bright as the obstacles),
+// then a touch darker, so the pages and Dewey pop. Outdoors the haze is the sky's, and lighter.
+function sceneryVeil(outdoor) {
+  R(0, 0, W, FLOOR, outdoor ? "rgba(214, 226, 236, 0.16)" : "rgba(236, 230, 220, 0.14)");
+  R(0, 0, W, FLOOR, outdoor ? "rgba(20, 14, 10, 0.06)" : "rgba(20, 14, 10, 0.12)");
   R(0, FLOOR, W, 2, "rgba(0, 0, 0, 0.3)");
+}
+// Everything you can run into gets a dark outline, so it stands out from the scenery whatever's
+// behind it, light or dark (see outlined). Not in Cartoon mode, which inks everything already.
+// (indoors, against the pale shelves and walls, a lighter line is plenty; outdoors it needs more)
+const HAZARD_LINE = { in: "rgba(30, 22, 16, 0.6)", out: "rgba(30, 22, 16, 0.9)" },
+  HAZARD_LINE_W = { in: 0.8, out: 1.5 }; // px
+let hazardLayers = null; // two spare canvases the size of the game's
+// Draw what `drawAll` draws with a dark outline round all of it. How: the frame so far is set
+// aside, the things are drawn alone on the cleared canvas (so they're drawn just as usual, the
+// game's own way), and kept; then the frame goes back, their silhouette in dark is stamped round
+// them a few px out each way, and they go on top.
+function outlined(drawAll) {
+  if (settings.cartoon || !obstacles.some((o) => o.type !== "puddle")) return drawAll(); // (nothing to outline)
+  const cw = canvas.width,
+    ch = canvas.height;
+  if (!hazardLayers || hazardLayers[0].width !== cw || hazardLayers[0].height !== ch)
+    hazardLayers = [0, 1].map(() => {
+      const c = document.createElement("canvas");
+      c.width = cw;
+      c.height = ch;
+      return c;
+    });
+  const [back, things] = hazardLayers,
+    bc = back.getContext("2d"),
+    tc = things.getContext("2d");
+  const raw = (f) => {
+    // (in the canvas's own pixels, with nothing else applied)
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    f();
+    ctx.restore();
+  };
+  const copy = (c, from) => {
+    c.globalCompositeOperation = "copy";
+    c.drawImage(from, 0, 0);
+    c.globalCompositeOperation = "source-over";
+  };
+  raw(() => {
+    copy(bc, canvas); // the frame so far, aside
+    ctx.clearRect(0, 0, cw, ch);
+  });
+  drawAll();
+  raw(() => {
+    copy(tc, canvas); // the things alone
+    copy(ctx, back); // the frame back
+    // their silhouette, in dark (made on the spare canvas, now free)
+    copy(bc, things);
+    bc.globalCompositeOperation = "source-in";
+    const where = story && story.level.outdoor ? "out" : "in";
+    bc.fillStyle = HAZARD_LINE[where];
+    bc.fillRect(0, 0, cw, ch);
+    bc.globalCompositeOperation = "source-over";
+    const r = HAZARD_LINE_W[where] * (cw / W),
+      d = r * Math.SQRT1_2;
+    for (const [dx, dy] of [[r, 0], [-r, 0], [0, r], [0, -r], [d, d], [d, -d], [-d, d], [-d, -d]])
+      ctx.drawImage(back, dx, dy);
+    ctx.drawImage(things, 0, 0);
+  });
 }
 
 // ---------- Drawing ----------
@@ -4416,19 +4526,27 @@ function draw() {
   if (tall()) drawTallFloor();
 
   for (const o of obstacles) if (o.type === "puddle") drawPuddle(o); // on the floor, under everything
-  for (const o of obstacles) {
-    if (story && storyDrawObstacle(o)) continue; // (outdoors: hedges, birds and sprinklers)
-    if (o.type === "flyer")
-      drawFlyingBook(o, o.skimY == null); // (no floor shadow when it's up on furniture)
-    else if (o.type === "tunnel") drawTunnel(o);
-    else if (o.type === "sign") drawWetSign(o);
-    else if (o.type === "bag") drawBackpack(o);
-    else if (o.type === "platform") drawPlatform(o);
-    else for (const b of o.books) drawLyingBook(b);
-  }
+  // the flying books' speed marks, before the obstacles' outline pass (they're not outlined)
+  const birds = story && story.level.outdoor; // (outdoors they're birds, drawn by the story file)
+  if (!birds) for (const o of obstacles) if (o.type === "flyer") drawFlyerTrails(o);
+  if (story) for (const o of obstacles) storyDrawBackdrop(o); // (a tree piece's tree: scenery, so not outlined)
+  outlined(() => {
+    for (const o of obstacles) {
+      if (o.type === "puddle") continue;
+      if (story && storyDrawObstacle(o)) continue; // (outdoors: hedges, birds and sprinklers)
+      if (o.type === "flyer")
+        drawFlyingBook(o, o.skimY == null, false); // (no floor shadow when it's up on furniture; speed marks above)
+      else if (o.type === "tunnel") drawTunnel(o);
+      else if (o.type === "sign") drawWetSign(o);
+      else if (o.type === "bag") drawBackpack(o);
+      else if (o.type === "platform") drawPlatform(o);
+      else for (const b of o.books) drawLyingBook(b);
+    }
+  });
 
   for (const b of pickups) {
     const bob = Math.sin(runTime * 0.005 + b.phase) * 3;
+    if (b.kind === "page" || b.kind === "bookmark") pickupGlow(b.x + b.w / 2, b.y + b.h / 2 + bob, Math.max(b.w, b.h), b.phase);
     if (b.kind === "page")
       drawPage(
         b.x,
@@ -7344,6 +7462,23 @@ function drawPuddle(o) {
   }
 }
 
+// Behind a page or bookmark waiting to be picked up: a soft gold glow, so it stands out from pale
+// shelves and walls (where cream paper would vanish) and reads as something to grab, not dodge (the
+// obstacles have dark outlines instead: see outlined). It breathes gently (steady with Reduce motion).
+// size: the thing's longer side.
+function pickupGlow(cx, cy, size, phase = 0) {
+  const pulse = reduceMotion() ? 1 : 0.88 + 0.12 * Math.sin(runTime * 0.004 + phase),
+    r = size * 0.95 * pulse,
+    g = ctx.createRadialGradient(cx, cy, size * 0.2, cx, cy, r);
+  g.addColorStop(0, "rgba(255, 196, 64, 0.4)");
+  g.addColorStop(0.55, "rgba(255, 176, 40, 0.16)");
+  g.addColorStop(1, "rgba(255, 170, 30, 0)");
+  const inked = typeof CARTOON !== "undefined" && CARTOON.on;
+  if (inked) CARTOON.paused = true; // (a glow: no ink line round it in Cartoon mode)
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  if (inked) CARTOON.paused = false;
+}
 // A loose page: cream paper with a few lines of text and a folded corner. `tilt` in radians.
 function drawPage(x, y, w, h, tilt = 0) {
   ctx.save();
@@ -7359,8 +7494,8 @@ function drawPage(x, y, w, h, tilt = 0) {
   ctx.fillStyle = "rgba(60, 45, 30, 0.35)"; // lines of text
   for (let ly = t + h * 0.3; ly < t + h - 3; ly += h * 0.16)
     ctx.fillRect(l + 3, ly, w - 6 - (ly > t + h * 0.7 ? w * 0.3 : 0), 1);
-  ctx.strokeStyle = "rgba(90, 70, 45, 0.5)";
-  ctx.lineWidth = 0.75;
+  ctx.strokeStyle = "rgba(70, 50, 30, 0.85)"; // (a firm edge, so it holds its shape on pale shelves)
+  ctx.lineWidth = 1.1;
   ctx.beginPath();
   ctx.moveTo(l, t);
   ctx.lineTo(l + w - f, t);
@@ -7382,9 +7517,16 @@ function drawBookmark(x, y, w, h, color) {
   ctx.lineTo(x, y + h);
   ctx.closePath();
   ctx.fill();
+  // a dark edge outside its white one, so it shows on light walls and dark alike
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 3.5;
+  ctx.strokeStyle = "rgba(40, 28, 18, 0.85)";
+  ctx.stroke();
+  ctx.fill();
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = "#fff";
   ctx.stroke();
+  ctx.lineJoin = "miter";
   oval(x + w / 2, y + w * 0.4, w * 0.15, w * 0.15, "#fff");
 }
 
@@ -7426,7 +7568,28 @@ function drawFlyingBook(o, shadow = true, trails = true) {
   ctx.save();
   if (winding && !o.still)
     ctx.translate(Math.sin(runTime * 0.09) * 2.2, Math.sin(runTime * 0.13) * 1); // shaking, about to go
-  if (trails && o.swoop) {
+  if (trails) drawFlyerTrails(o);
+  const flapRate = winding
+    ? 0.08
+    : charging
+      ? 0.06
+      : o.flock
+        ? 0.05
+        : o.dart
+          ? 0.045
+          : o.swoop
+            ? 0.04
+            : 0.025;
+  drawFlyingBookBody(o, cx, bottom, flapRate, charging, winding); // (it restores what drawFlyingBook saved)
+}
+// A flying book's speed marks, on their own: in a run they're drawn before the obstacles, so
+// they don't get the obstacles' dark outline (see outlined).
+function drawFlyerTrails(o) {
+  const cx = o.x + o.w / 2,
+    bottom = o.y + o.h,
+    ch = o.charge ? chargeState(o) : null,
+    charging = ch && ch.charging;
+  if (o.swoop) {
     // little speed marks above and below, so it reads as a book on the move
     ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
     ctx.lineWidth = 2;
@@ -7438,7 +7601,7 @@ function drawFlyingBook(o, shadow = true, trails = true) {
     ctx.lineTo(cx + 40, bottom - 6);
     ctx.stroke();
     ctx.lineCap = "butt";
-  } else if (trails && (o.dart || o.flock || charging)) {
+  } else if (o.dart || o.flock || charging) {
     // longer streaks trailing behind: it's really flying at you
     ctx.strokeStyle = "rgba(255, 255, 255, 0.6)";
     ctx.lineWidth = 2;
@@ -7458,17 +7621,9 @@ function drawFlyingBook(o, shadow = true, trails = true) {
     ctx.stroke();
     ctx.lineCap = "butt";
   }
-  const flapRate = winding
-    ? 0.08
-    : charging
-      ? 0.06
-      : o.flock
-        ? 0.05
-        : o.dart
-          ? 0.045
-          : o.swoop
-            ? 0.04
-            : 0.025;
+}
+// The book itself (drawFlyingBook's, after its shadow and speed marks).
+function drawFlyingBookBody(o, cx, bottom, flapRate, charging, winding) {
   const flap = o.still ? 3 : Math.sin(runTime * flapRate + o.phase) * 7; // (`still`: How to play's pictures hold one pose)
   const sx = cx,
     sy = bottom - 3; // spine
@@ -8411,17 +8566,11 @@ function updateTitle(dt) {
   }
 }
 
-// The opening sequence, when the game first loads, in two parts. First the studio card, like a
-// game company's: on black, the library's logo drops in big in the middle with a gold glow,
-// "presents" fades in under it, it holds for a moment, then fades away. Then the start screen
-// builds itself (with no logo on it): the title animates, then the library, buttons and badges
-// fade up. A tap or key skips it all.
-const SPLASH_DROP_MS = 650, // the logo dropping in
-  SPLASH_PRESENTS_AT = SPLASH_DROP_MS + 150, // then "presents" fading in, once it has landed…
-  SPLASH_PRESENTS_MS = 500,
-  SPLASH_OUT_AT = SPLASH_PRESENTS_AT + SPLASH_PRESENTS_MS + 1300, // …holding a moment…
-  SPLASH_OUT_MS = 500, // …then fading back to black
-  INTRO_TITLE_AT = SPLASH_OUT_AT + SPLASH_OUT_MS + 250, // and after a beat of black, the title
+// The opening sequence, when the game first loads, in two parts. First the library's studio card
+// ("presents": shared by every game, see playStudioCard in common.js), ending on black. Then the
+// start screen builds itself: the title animates, then the library, buttons and badges fade up.
+// A tap or key skips it all (skipping the card skips this too).
+const INTRO_TITLE_AT = 0, // the title, as soon as the card is done (it ends on a beat of black)
   INTRO_UI_DELAY = 150, // after "Dash" lands, before the rest fades up
   INTRO_UI_MS = 700; // the rest fading up
 let intro = true, // still playing?
@@ -8435,9 +8584,13 @@ function introUI() {
   );
 }
 function updateIntro(dt) {
+  if (studioCard.playing) return; // (waits for the card: see afterStudioCard, below)
   introTime += dt;
   if (introUI() >= 1) intro = false;
 }
+afterStudioCard((skipped) => {
+  if (skipped && intro && state === "ready") skipIntro();
+});
 function skipIntro() {
   intro = false;
   titleTime = Math.max(titleTime, TITLE_DONE + 1000); // the title, landed (and its speed lines showing)
@@ -8581,30 +8734,6 @@ function drawTitle(cx, shelfY) {
   ctx.restore();
 }
 
-// The full library logo (the icon and the wordmark), for the studio card. Like drawLogo, it sits
-// on a white plate so the brand colors stay true; (cx, top): the plate's top middle, h: the
-// logo's height. FULL_LOGO_PLATE: the plate's height, for a logo h tall.
-const FULL_LOGO = new Image();
-FULL_LOGO.src = "gcls-logo-color%20(5).svg";
-const FULL_LOGO_RATIO = 800 / 261.92, // width / height of the logo
-  FULL_LOGO_PAD = 0.2, // the plate's padding, as a share of h
-  FULL_LOGO_PLATE = (h) => h * (1 + FULL_LOGO_PAD * 2);
-function drawFullLogo(cx, top, h) {
-  const w = h * FULL_LOGO_RATIO,
-    pad = h * FULL_LOGO_PAD;
-  ctx.fillStyle = "#ffffff";
-  roundRect(
-    cx - w / 2 - pad,
-    top,
-    w + pad * 2,
-    h + pad * 2,
-    Math.min(8, pad * 1.5),
-  );
-  if (FULL_LOGO.complete && FULL_LOGO.naturalWidth)
-    ctx.drawImage(FULL_LOGO, cx - w / 2, top + pad, w, h);
-}
-const SPLASH_LOGO_H = 80; // the studio card's logo height (fits the phone layout's width too)
-
 // The start screen: the title with Start and How to play buttons.
 // The library keeps drifting by behind it, and the book jogs on the spot.
 function drawStartScreen() {
@@ -8626,8 +8755,6 @@ function drawStartScreen() {
     ctx.fillStyle = `rgba(0, 0, 0, ${1 - ui})`;
     fillScreen();
   }
-
-  if (intro && introTime < INTRO_TITLE_AT) drawSplash();
 
   ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
   ctx.shadowBlur = 6;
@@ -8670,61 +8797,6 @@ function drawStartScreen() {
 // The studio card at the start of the opening sequence, on black: the library's logo drops into
 // the middle, lands with a little bounce and a soft gold glow bursting out behind it, "presents"
 // fades in under it, then it all drifts a touch closer while it holds, and fades away.
-function drawSplash() {
-  const h = SPLASH_LOGO_H,
-    plateH = FULL_LOGO_PLATE(h), // the logo's white plate
-    x = W / 2,
-    top = (H - plateH) / 2 - 16, // (a little above the middle, to leave room for "presents")
-    cy = top + plateH / 2;
-  const p = Math.min(1, introTime / SPLASH_DROP_MS);
-  if (p <= 0) return;
-  const fade =
-    1 - Math.min(1, Math.max(0, (introTime - SPLASH_OUT_AT) / SPLASH_OUT_MS));
-  if (fade <= 0) return;
-  ctx.save();
-  ctx.globalAlpha = fade;
-  // the slow drift closer, from when it lands to when it's gone
-  const z = 1 + Math.max(0, introTime - SPLASH_DROP_MS) * 0.000015;
-  ctx.translate(x, cy);
-  ctx.scale(z, z);
-  ctx.translate(-x, -cy);
-  // the glow, once it lands (at about 70% of the drop)
-  const g = (introTime - SPLASH_DROP_MS * 0.7) / 1000;
-  if (g > 0 && g < 1) {
-    const r = 100 + g * 220;
-    const glow = ctx.createRadialGradient(x, cy, 0, x, cy, r);
-    glow.addColorStop(0, `rgba(212, 166, 74, ${0.55 * (1 - g)})`);
-    glow.addColorStop(1, "rgba(212, 166, 74, 0)");
-    ctx.save();
-    ctx.shadowColor = "transparent";
-    ctx.fillStyle = glow;
-    ctx.fillRect(x - r, cy - r, r * 2, r * 2);
-    ctx.restore();
-  }
-  // the drop: falls from above, lands at 70%, a small bounce after
-  let dy;
-  if (p < 0.7) {
-    const q = p / 0.7;
-    dy = -(1 - q * q) * (top + plateH + 20); // speeding up as it falls
-  } else dy = -Math.sin(((p - 0.7) / 0.3) * Math.PI) * 8;
-  ctx.save();
-  ctx.globalAlpha *= Math.min(1, p * 3);
-  ctx.translate(0, dy);
-  drawFullLogo(x, top, h);
-  ctx.restore();
-  // "presents" fades in under it once it has landed
-  const pr = (introTime - SPLASH_PRESENTS_AT) / SPLASH_PRESENTS_MS;
-  if (pr > 0) {
-    ctx.globalAlpha *= Math.min(1, pr);
-    ctx.font = "italic 20px Fraunces, Georgia, serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = PAPER;
-    ctx.fillText("presents", x, top + plateH + 30);
-  }
-  ctx.restore();
-}
-
 // Little pictures for the How to play screen, each centered on (x, y).
 function iconStack(x, y) {
   drawLyingBook({ x: x - 14, y: y + 6, w: 28, h: 7, color: SPINES[0] });

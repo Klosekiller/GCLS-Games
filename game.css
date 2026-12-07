@@ -85,16 +85,6 @@ button {
 [data-game="globe"] canvas { cursor: grab; }
 [data-game="globe"] canvas:active { cursor: grabbing; }
 
-/* Shelf Help: a row of six buttons */
-[data-game="books"] .controls {
-  width: 100%;
-  max-width: var(--w);
-  grid-template-columns: repeat(6, 1fr);
-  gap: 8px;
-}
-[data-game="books"] .controls button { padding: 14px 0; font-size: 20px; }
-[data-game="books"] .controls .small { font-size: 14px; }
-
 /* Bookmobile Route: an arrow-key steering pad */
 [data-game="bookmobile"] .controls {
   grid-template-columns: repeat(3, 64px);

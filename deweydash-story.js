@@ -208,11 +208,16 @@ const LEVELS = [
       { scenes: [1, 3], spot: "high" },
       { scenes: [2], spot: "terrace" },
     ],
-    // the level's own pieces: the stepped terraces on the sculpture's lawn; on the drive, a line of
-    // parked vehicles (a car, a box truck, a car) to jump up onto and run across; and just past
-    // them, the parking gate's arm by its booth, swinging up and down (see storySpawnPiece)
+    // the level's own pieces: low tree limbs hanging over the walk (duck under them: by the doors,
+    // by the rotunda and past the terraces); the stepped terraces on the sculpture's lawn; on the
+    // drive, a line of parked vehicles (a car, a box truck, a car) to jump up onto and run across;
+    // and just past them, the parking gate's arm by its booth, swinging up and down (see
+    // storySpawnPiece)
     placed: [
+      { scene: 0, at: 700, kind: "limb" },
+      { scene: 1, at: 900, kind: "limb" },
       { scene: 2, at: 260, kind: "terrace" },
+      { scene: 2, at: 760, kind: "limb" },
       { scene: 3, at: 470, kind: "cars", clear: 3 },
       { scene: 3, at: 700, kind: "gate" },
     ],
@@ -1386,8 +1391,7 @@ function drawStoryBackground() {
       R(s - 13, 0, 26, FLOOR, "#d3d8de");
       R(s + 7, 0, 6, FLOOR, "#b9bfc7");
     }
-  R(0, 0, W, FLOOR, lv.outdoor ? "rgba(20, 14, 10, 0.06)" : "rgba(20, 14, 10, 0.12)");
-  R(0, FLOOR, W, 2, "rgba(0, 0, 0, 0.3)");
+  sceneryVeil(lv.outdoor); // (see deweydash.js)
 }
 
 // ---------- Tips (a level explaining something new, just before you meet it) ----------
@@ -1733,6 +1737,7 @@ function drawToy(o) {
 function storySpawnPiece(p) {
   if (p.kind === "gate") return spawnGate();
   if (p.kind === "cars") return spawnCars();
+  if (TREE_PIECES[p.kind]) return TREE_PIECES[p.kind](p); // (the trees: see below)
   return spawnTerrace();
 }
 // A line of parked vehicles on the drive, nose to tail: a car, a box truck (its tall box, then its
@@ -1952,8 +1957,529 @@ function drawTerrace(o) {
   }
 }
 
+// ---------- Trees ----------
+// Trees growing on the lawn beside the walk, and their limbs reaching out over it. Each is one of
+// a level's `placed` pieces, by its kind:
+//   limb        a low limb, its leaves hanging to just above a ducking book: duck under it
+//               (Level 3). Too much tree above it to jump.
+//   swayLimb    a limb the wind lifts and drops: up, you can run under it; a gust (leaves streaming
+//               in, the tree shivering) and down it comes, to where you have to duck. Ducking is
+//               always safe.
+//   fallenLimb  a fallen limb across the walk at an angle: its broken end lies on the walk (jump it)
+//               and its leafy crown is propped up over the walk (duck under it). `look`:
+//               "trunkFirst" (jump, then duck) or "crownFirst" (duck, then jump).
+//   springLimb  a low, springy limb: land on it and jump, and it bends and flings you up like a
+//               couch bounce (a page at the top). Or duck under it.
+//   limbPath    a long, sturdy limb at about head height: jump up and run along it (pages along
+//               the top), or duck under the whole thing.
+//   snag        a limb overhead with one of Dewey's pages caught in its leaves: jump up and bump it
+//               from below, and the tree shakes and the page flutters down to him. `drops`:
+//               "sweetgum" and the shake also drops a couple of spiky sweetgum balls that roll at
+//               him (jump them).
+//   sweetgums   a few sweetgum balls rolling at you along the walk: jump them.
+//   squirrel    a squirrel runs down a tree trunk and across the walk at you, stopping and starting
+//               while it's far off, then bolting straight in: jump it.
+// Running into a limb, a ball or a squirrel is a bump (a heart), never a smash.
+// The trees are drawn from the one on Hughes Main's front lawn: a slim trunk that forks low into a
+// few leaders, spreading up and out like a vase into fine branches, with sparse late-autumn leaves,
+// gold and olive, and the sky showing through. Each piece's tree (its trunk and crown) is scenery,
+// drawn before the outline pass (see storyDrawBackdrop); only the limb in your way is drawn with
+// the obstacles, and outlined.
+const LEAF = ["#937a3c", "#a88f4a", "#bba059", "#cbb26b"];
+const BARK = "#5a4034",
+  BARK_DARK = "#463328",
+  TWIG = "#4e4038";
+const LIMB_UNDER = FLOOR - TUNNEL_GAP; // a low limb's leaves come down to here (just clear of a ducking book)
+const LIMB_TOP = FLOOR - 150; // …and its twigs reach up to about here: too high to jump over
+const TREE_BASE = FLOOR - 20; // where a tree beside the walk stands, on the lawn behind it
+const TREE_AT = 22; // a piece's tree stands this far past its end
+// A tapering stretch of wood from (x0, y0), w0 thick, to (x1, y1), w1 thick, at any angle.
+function seg(x0, y0, x1, y1, w0, w1, c = TWIG) {
+  const dx = x1 - x0,
+    dy = y1 - y0,
+    l = Math.hypot(dx, dy) || 1,
+    nx = -dy / l,
+    ny = dx / l;
+  poly(c, x0 + (nx * w0) / 2, y0 + (ny * w0) / 2, x1 + (nx * w1) / 2, y1 + (ny * w1) / 2, x1 - (nx * w1) / 2, y1 - (ny * w1) / 2, x0 - (nx * w0) / 2, y0 - (ny * w0) / 2);
+}
+const bough = (x0, y0, x1, y1, t0, t1, c = BARK) => seg(x0, y0, x1, y1, t0, t1, c);
+// Branching out from (x, y): a branch `len` long heading at `ang` (0 straight up, negative to the
+// left), `w` thick, forking `depth` more times into two or three thinner, shorter ones. Where it
+// ends (and partway along its last twigs) go into `tips` (x, y, x, y…), for the leaves.
+function branchOut(x, y, ang, len, w, depth, seed, tips) {
+  const x1 = x + Math.sin(ang) * len,
+    y1 = y - Math.cos(ang) * len;
+  seg(x, y, x1, y1, w, Math.max(0.8, w * 0.62), w > 3 ? BARK : TWIG);
+  if (depth <= 0) return void tips.push(x1, y1);
+  if (depth === 1) tips.push((x + x1) / 2, (y + y1) / 2);
+  const n = hash(depth, seed) > 0.55 ? 3 : 2;
+  for (let i = 0; i < n; i++) {
+    const r = hash(i + depth * 7, seed);
+    branchOut(x1, y1, ang + (i - (n - 1) / 2) * 0.52 + (r - 0.5) * 0.3, len * (0.66 + r * 0.14), w * 0.62, depth - 1, (seed * 31 + i * 7 + 3) | 0, tips);
+  }
+}
+// Little clusters of leaves at each of the tips: sparse, so the sky shows through. (`low`: no leaf
+// hangs below this.)
+function leafTufts(tips, seed, size = 1, low = Infinity) {
+  for (let k = 0; k < tips.length; k += 2)
+    for (let j = 0; j < 4; j++) {
+      const h1 = hash(k * 4 + j, seed),
+        h2 = hash(seed, k * 4 + j),
+        r = (2.4 + h1 * 2.4) * size,
+        x = tips[k] + (h1 - 0.5) * 12 * size,
+        y = Math.min(tips[k + 1] + (h2 - 0.5) * 9 * size, low - r * 0.8);
+      oval(x, y, r, r * 0.8, LEAF[(k / 2 + j) % 4]);
+    }
+}
+// A whole tree standing at (cx, base), s its size: the trunk forks low into four leaders that
+// spread up and out like a vase. (`lean`: the leaders tipped that way, so a tree with a limb out
+// over the walk leans its crown away from it.)
+function drawTree(cx, base, s, seed, lean = 0) {
+  seed |= 0;
+  const fork = base - 58 * s;
+  poly(BARK_DARK, cx - 9 * s, base + 2, cx - 5 * s, base - 8 * s, cx + 5 * s, base - 8 * s, cx + 9 * s, base + 2); // (the root flare)
+  seg(cx, base, cx, fork, 11 * s, 8 * s, BARK);
+  const tips = [];
+  [-0.62, -0.22, 0.2, 0.6].forEach((a, i) =>
+    branchOut(cx, fork + 2, a + lean + (hash(i, seed) - 0.5) * 0.15, (58 + hash(seed, i) * 14) * s, 6 * s, 3, seed * 5 + i, tips),
+  );
+  leafTufts(tips, seed, s);
+}
+// A limb reaching out from (rx, ry) to its tip at (tipX, tipY): fine twigs rise from all along it
+// (up to about `top`), and, unless `hang` is false, leafy sprigs hang under it down to `low` and no
+// further.
+function drawLowLimb(rx, ry, tipX, tipY, low, seed, top = LIMB_TOP, hang = true) {
+  seed |= 0;
+  const pt = (t) => [rx + (tipX - rx) * t, ry + (tipY - ry) * t + Math.sin(Math.PI * t) * 6];
+  const tips = [],
+    sprigs = [];
+  for (let t = 0.12, i = 0; t < 1; t += 0.11, i++) {
+    const [x, y] = pt(t),
+      r = hash(i, seed);
+    branchOut(x, y, -0.15 + (r - 0.5) * 0.7, Math.max(10, (y - top) * (0.4 + r * 0.12)), 3, 2, seed + i * 13, tips);
+    if (hang) {
+      const hx = x - 4 - r * 6;
+      seg(x, y, hx, low - 8, 2, 1);
+      sprigs.push(hx, low - 6);
+    }
+  }
+  for (let i = 0; i < 8; i++) {
+    const [x0, y0] = pt(i / 8),
+      [x1, y1] = pt((i + 1) / 8);
+    seg(x0, y0, x1, y1, 11 - i * 1.1, 11 - (i + 1) * 1.1, BARK);
+  }
+  leafTufts(tips, seed, 1);
+  if (hang) leafTufts(sprigs, seed + 1, 1.1, low);
+}
+// How much a tree shivers when something shakes it (its `shakeAt`), as px to one side, fading out.
+function treeShake(o) {
+  if (o.shakeAt == null || reduceMotion()) return 0;
+  const t = runTime - o.shakeAt;
+  return t > 600 ? 0 : Math.sin(t / 22) * 3.5 * (1 - t / 600);
+}
+// Is the book's box (p) inside this box (with a little give, as for everything else)?
+const boxHit = (p, x, y, w, h, pad = 6) => p.x + pad < x + w && p.x + p.w - pad > x && p.y + pad < y + h && p.y + p.h > y + 2;
+const jumpLength = () => speed * ((2 * -JUMP_VELOCITY) / GRAVITY);
+// A tree piece's tree, behind it (asked by draw, in deweydash.js, before the outline pass).
+function storyDrawBackdrop(o) {
+  if (!o.tree) return;
+  const tx = o.x + o.w + TREE_AT;
+  if (o.tree === "limb" || o.tree === "sway" || o.tree === "snag") drawTree(tx, TREE_BASE, 1.3, o.seed, 0.22);
+  else if (o.tree === "spring") drawTree(tx, TREE_BASE, 1.2, o.seed, 0.25);
+  else if (o.tree === "path") drawTree(tx, TREE_BASE, 1.35, o.seed, 0.25);
+  else if (o.tree === "squirrel") drawTree(o.treeX, TREE_BASE, 1.25, o.seed);
+}
+
+// --- Low limb ---
+// Out from its tree's trunk, low over the walk: twigs rise from it, too high to jump, and leafy
+// sprigs hang under it to just above a ducking book.
+function spawnLimb() {
+  const hang = 170 + Math.random() * 80; // (how long a stretch it reaches over)
+  const o = { type: "limb", tree: "limb", custom: true, soft: true, x: W + 10, y: LIMB_TOP, w: hang, h: LIMB_UNDER - LIMB_TOP, tail: 80, books: [], seed: Math.random() * 1000 };
+  obstacles.push(o);
+  for (let cx = o.x + 34; cx < o.x + hang - 24; cx += PAGE_GAP) addPickup(cx, FLOOR - 34); // (along the walk underneath)
+  return { w: hang + 40, moves: ["duck"] };
+}
+function drawLimb(o) {
+  drawLowLimb(o.x + o.w + TREE_AT, FLOOR - 62, o.x - 4, FLOOR - 54, LIMB_UNDER, o.seed);
+}
+
+// --- Swaying limb ---
+// The wind's beat: up (clear to run under), a gust, down to the ducking height, back up.
+const SWAY = { cycle: 3200, gust: 500, drop: 260, down: 900, rise: 600, up: FLOOR - 66 };
+// How far down the limb's leaves are: 0 up, 1 down (and whether a gust is blowing in).
+function swayState(o) {
+  const t = (runTime + o.phase) % SWAY.cycle,
+    ease = (p) => p * p * (3 - 2 * p),
+    calm = SWAY.cycle - SWAY.gust - SWAY.drop - SWAY.down - SWAY.rise;
+  if (t < calm) return { down: 0, gust: 0 };
+  let u = t - calm;
+  if (u < SWAY.gust) return { down: 0, gust: u / SWAY.gust };
+  u -= SWAY.gust;
+  if (u < SWAY.drop) return { down: ease(u / SWAY.drop), gust: 1 };
+  u -= SWAY.drop;
+  if (u < SWAY.down) return { down: 1, gust: 1 - u / SWAY.down };
+  u -= SWAY.down;
+  return { down: ease(1 - u / SWAY.rise), gust: 0 };
+}
+const swayBottom = (o) => SWAY.up + (LIMB_UNDER - SWAY.up) * swayState(o).down;
+function spawnSwayLimb() {
+  const hang = 160 + Math.random() * 50;
+  const o = { type: "limb", tree: "sway", custom: true, x: W + 10, y: LIMB_TOP, w: hang, h: LIMB_UNDER - LIMB_TOP, tail: 80, books: [], seed: Math.random() * 1000, phase: Math.random() * SWAY.cycle };
+  obstacles.push(o);
+  addPickup(o.x + hang / 2, FLOOR - 34);
+  return { w: hang + 40, moves: ["duck"] };
+}
+function drawSwayLimb(o) {
+  const st = swayState(o),
+    low = swayBottom(o),
+    shiver = reduceMotion() ? 0 : Math.sin(runTime / 30) * 2 * st.gust;
+  ctx.save();
+  ctx.translate(shiver, 0);
+  drawLowLimb(o.x + o.w + TREE_AT, FLOOR - 62 + (low - LIMB_UNDER) * 0.4, o.x - 4, low - 24, low, o.seed);
+  ctx.restore();
+  // the gust: streaks of wind and a few leaves blowing in ahead of it
+  if (st.gust > 0.05) {
+    ctx.strokeStyle = `rgba(255, 255, 255, ${0.5 * st.gust})`;
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let k = 0; k < 3; k++) {
+      const y = FLOOR - 120 + k * 28,
+        x = o.x + o.w + 30 - ((runTime * 0.5 + k * 70) % 160);
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + 34, y);
+    }
+    ctx.stroke();
+    ctx.lineCap = "butt";
+    for (let k = 0; k < 4; k++) {
+      const p = (runTime * 0.0012 + k / 4) % 1;
+      oval(o.x + o.w + 40 - p * 220, FLOOR - 140 + k * 26 + Math.sin(p * 9 + k) * 8, 3, 2, LEAF[2 + (k % 2)]);
+    }
+  }
+}
+
+// --- Fallen limb ---
+// Its broken end lies on the walk (BUTT: a log to jump) and its leafy crown is propped up over the
+// walk (CROWN: duck under it); between them the limb runs back across the lawn, behind the walk.
+const FALLEN = { butt: 46, buttH: 26, crown: 110, crownTop: LIMB_TOP };
+function spawnFallenLimb(p) {
+  const jl = jumpLength(),
+    trunkFirst = (p.look || (Math.random() < 0.5 ? "trunkFirst" : "crownFirst")) === "trunkFirst",
+    // the room between: after a jump, enough to land and duck; after ducking, enough to stand and jump
+    gap = trunkFirst ? jl * 1.15 : jl * 0.7,
+    w = FALLEN.butt + gap + FALLEN.crown;
+  const butt = trunkFirst ? 0 : FALLEN.crown + gap,
+    crown = trunkFirst ? FALLEN.butt + gap : 0;
+  const o = { type: "limb", tree: "fallen", custom: true, x: W + 10, y: FALLEN.crownTop, w, h: FLOOR - FALLEN.crownTop, books: [], seed: Math.random() * 1000, butt, crown };
+  obstacles.push(o);
+  addPickup(o.x + crown + FALLEN.crown / 2, FLOOR - 34); // (under the crown, for whoever ducks)
+  return { w, moves: trunkFirst ? ["duck"] : ["jump"] };
+}
+function drawFallenLimb(o) {
+  const bx = o.x + o.butt,
+    cx = o.x + o.crown,
+    // where the limb runs along the lawn, from the butt's back to under the crown
+    back = FLOOR - 40;
+  bough(bx + FALLEN.butt / 2, back, cx + FALLEN.crown + 8, FLOOR - 58, 10, 7, BARK_DARK);
+  drawLowLimb(cx + FALLEN.crown + 8, FLOOR - 58, cx, FLOOR - 66, LIMB_UNDER, o.seed, FALLEN.crownTop); // its crown, over the walk
+  // the broken end, lying on the walk: a short log, its jagged break toward you, rings showing
+  const top = FLOOR - FALLEN.buttH;
+  poly(BARK, bx + 6, top, bx + FALLEN.butt, top - 3, bx + FALLEN.butt, FLOOR - 1, bx + 6, FLOOR);
+  R(bx + 12, top + 6, FALLEN.butt - 16, 2, BARK_DARK);
+  R(bx + 16, top + 14, FALLEN.butt - 24, 2, BARK_DARK);
+  oval(bx + 8, FLOOR - FALLEN.buttH / 2, 7, FALLEN.buttH / 2, "#c9a777");
+  oval(bx + 8, FLOOR - FALLEN.buttH / 2, 4, FALLEN.buttH / 3.4, "#b48d5c");
+  poly("#e0c79a", bx + 2, top + 4, bx + 8, top - 4, bx + 10, top + 6); // (splinters)
+  poly("#e0c79a", bx + 3, FLOOR - 8, bx - 3, FLOOR - 12, bx + 6, FLOOR - 13);
+}
+
+// --- Springy limb ---
+// A low limb at about bench height: land on it and it gives a little; jump from it and it bends
+// right down and flings you up, as the couches do (see jump, in deweydash.js: it's `bouncy`). Open
+// underneath, so you can duck under it instead (its `slab`).
+const SPRING = { w: 210, top: FLOOR - 40, thick: 10 };
+function spawnSpringLimb() {
+  const o = { type: "platform", kind: "springLimb", tree: "spring", bouncy: true, soft: true, slab: SPRING.thick, x: W + 10, y: SPRING.top, w: SPRING.w, h: FLOOR - SPRING.top, tail: 80, books: [], seed: Math.random() * 1000 };
+  obstacles.push(o);
+  couchPages(o); // (a page at the top of its bounce, as a couch's: see couchPages)
+  return { w: o.w + 40, moves: ["bounce"] };
+}
+function drawSpringLimb(o) {
+  const tx = o.x + o.w + TREE_AT,
+    // the bend: a little sag with the book on it, and a deep dip and a few wobbles after a fling
+    t = o.squishAt != null ? runTime - o.squishAt : Infinity,
+    fling = t < 900 ? Math.cos(t / 70) * 14 * Math.exp(-t / 260) : 0,
+    sag = (standingOn === o ? 3 : 0) + fling,
+    at = (k) => o.y + sag * (1 - k) * (1 - k), // (the top at a share k of the way to the trunk)
+    y0 = at(0);
+  // the limb: flat where you stand, rising into the trunk at the end
+  poly(BARK, o.x, y0, o.x + o.w, at(0.85), tx, FLOOR - 74, tx, FLOOR - 60, o.x + o.w, at(0.85) + SPRING.thick + 2, o.x, y0 + SPRING.thick - 3);
+  R(o.x + 20, at(0.1) + 3, o.w - 40, 2, BARK_DARK);
+  // fine twigs and leaves at its tip, and a few sprigs hanging under it
+  const tips = [],
+    sprigs = [];
+  branchOut(o.x + 4, y0 + 2, -1.2, 22, 3, 1, (o.seed | 0) + 1, tips);
+  branchOut(o.x + 10, y0, -0.6, 18, 2.5, 1, (o.seed | 0) + 2, tips);
+  for (let k = 1; k < 5; k++) sprigs.push(o.x + k * (o.w / 5), at(k / 5) + SPRING.thick + 4);
+  leafTufts(tips, o.seed | 0, 1);
+  leafTufts(sprigs, (o.seed | 0) + 3, 0.9);
+}
+
+// --- Limb path ---
+// A long, sturdy limb at about head height: jump up and run along it, a row of pages along the
+// top; or duck under the whole length of it. (Too low to run under standing: its `slab`.)
+const LIMB_PATH = { w: 360, top: FLOOR - 58, thick: 24 };
+function spawnLimbPath() {
+  const o = { type: "platform", kind: "limbPath", tree: "path", soft: true, slab: LIMB_PATH.thick, x: W + 10, y: LIMB_PATH.top, w: LIMB_PATH.w, h: FLOOR - LIMB_PATH.top, tail: 80, books: [], seed: Math.random() * 1000 };
+  obstacles.push(o);
+  for (let cx = o.x + 40; cx < o.x + o.w - 30; cx += PAGE_GAP) addPickup(cx, o.y - 34);
+  return { w: o.w + 40, moves: ["high"] };
+}
+function drawLimbPath(o) {
+  const tx = o.x + o.w + TREE_AT,
+    { top, thick } = LIMB_PATH;
+  poly(BARK, o.x, top + 2, o.x + 30, top, o.x + o.w, top, tx, top - 20, tx, top + thick + 8, o.x + o.w, top + thick, o.x + 30, top + thick, o.x, top + thick - 6); // (thicker as it nears the trunk)
+  for (let k = 0; k * 40 < o.w - 20; k++) R(o.x + 20 + k * 40 + hash(k, o.seed | 0) * 12, top + 6 + (k % 2) * 7, 16, 2, BARK_DARK);
+  R(o.x + 10, top, o.w, 2, "rgba(255, 255, 255, 0.12)");
+  // fine twigs and leaves at its tip, and a few sprigs hanging under it
+  const tips = [],
+    sprigs = [];
+  branchOut(o.x + 4, top + 8, -1.3, 26, 4, 1, (o.seed | 0) + 1, tips);
+  branchOut(o.x + 14, top + 2, -0.7, 22, 3, 1, (o.seed | 0) + 2, tips);
+  for (let k = 0; k < 6; k++) sprigs.push(o.x + 30 + k * (o.w / 6), top + thick + 4);
+  leafTufts(tips, o.seed | 0, 1);
+  leafTufts(sprigs, (o.seed | 0) + 3, 0.9);
+}
+
+// --- Snagged page ---
+// A limb overhead, high enough to run under, with one of Dewey's pages caught up in its leaves.
+// Jump up and bump it from below (its `overhead`: see updatePlayer, in deweydash.js) and the tree
+// shakes: leaves fall, and the page comes loose and flutters down, timed to drop into his hands
+// (see storyBonk). With `drops: "sweetgum"`, a couple of spiky sweetgum balls fall too, out ahead
+// of him, and roll his way.
+const SNAG = { w: 180, under: FLOOR - 100 };
+function spawnSnag(p) {
+  const o = { type: "snag", tree: "snag", custom: true, x: W + 10, y: FLOOR - 210, w: SNAG.w, h: SNAG.under - (FLOOR - 210), overhead: SNAG.under, tail: 80, books: [], seed: Math.random() * 1000, drops: p.drops || null };
+  obstacles.push(o);
+  const spot = { cx: o.x + o.w - 40, y: SNAG.under - 34 };
+  addPickup(spot.cx, spot.y);
+  return {
+    w: o.w + 40 + (o.drops ? 160 : 0),
+    moves: o.drops ? ["jump"] : ["jump", "duck"],
+    // once its page is out (it isn't, yet, while it's being placed: see withPageAllowance), it's caught up there
+    after() {
+      const b = pickups.find((k) => k.kind === "page" && Math.abs(k.x + k.w / 2 - spot.cx) < 2 && Math.abs(k.y - spot.y) < 2);
+      if (b) {
+        b.stuck = true;
+        o.page = b;
+      }
+    },
+  };
+}
+// Bumped from below (by updatePlayer, in deweydash.js).
+function storyBonk(o) {
+  o.bonked = true;
+  o.shakeAt = runTime;
+  sfx.land();
+  // a shower of leaves
+  for (let i = 0; i < 14; i++)
+    particles.push({
+      x: o.x + Math.random() * o.w,
+      y: SNAG.under - 10 - Math.random() * 60,
+      vx: -0.04 + Math.random() * 0.08,
+      vy: -0.05 + Math.random() * 0.05,
+      life: 600 + Math.random() * 500,
+      color: LEAF[1 + ((Math.random() * 3) | 0)],
+      size: 3 + Math.random() * 2,
+    });
+  // the page comes loose, and drifts down to meet him as it reaches him
+  const b = o.page;
+  if (b && pickups.includes(b)) {
+    b.stuck = false;
+    const to = GROUND_Y + 8,
+      ahead = b.x + b.w / 2 - (player.x + player.w / 2),
+      t = Math.max(1, ahead) / Math.max(0.05, speed);
+    b.fall = { to, vy: ahead < 24 ? 1 : Math.max(0.08, (to - b.y) / t) };
+  }
+  if (o.drops === "sweetgum")
+    for (const dx of [0, 70]) {
+      const x = Math.max(o.x + o.w + 40, player.x + 230) + dx; // (well out ahead, with time to land and jump)
+      obstacles.push(sweetgum(x, SNAG.under - 30));
+    }
+}
+function drawSnag(o) {
+  const tx = o.x + o.w + TREE_AT,
+    sh = treeShake(o);
+  ctx.save();
+  ctx.translate(sh, 0);
+  // the limb overhead (its underside is what you bump), its twigs rising into the crown
+  drawLowLimb(tx, SNAG.under - 30, o.x + 4, SNAG.under - 6, SNAG.under, o.seed, FLOOR - 210, false);
+  ctx.restore();
+  if (o.page && o.page.stuck) {
+    // twigs over the caught page, so it reads as snagged
+    const b = o.page;
+    bough(b.x - 6 + sh, b.y + 4, b.x + b.w + 6 + sh, b.y + b.h - 6, 3, 2, BARK_DARK);
+  }
+}
+
+// --- Sweetgum balls ---
+// Spiky seed balls from a sweetgum tree, rolling along the walk at you a little faster than it
+// moves: jump them. (They come down out of a shaken tree, or are just there: `sweetgums`.)
+const SWEETGUM = { r: 7, roll: 0.05 };
+function sweetgum(x, y) {
+  return { type: "sweetgum", tree: "sweetgum", custom: true, moving: true, x, y, w: SWEETGUM.r * 2, h: SWEETGUM.r * 2, vy: 0, spin: Math.random() * 6, books: [] };
+}
+function spawnSweetgums() {
+  const n = 1 + ((Math.random() * 3) | 0),
+    head = (SWEETGUM.roll * (W + 10 - player.x)) / speed; // (a head start, for the rolling: like a dart's)
+  for (let i = 0; i < n; i++) obstacles.push(sweetgum(W + 10 + head + i * 26, FLOOR - SWEETGUM.r * 2));
+  addPickup(W + 10 + n * 13, GROUND_Y - 60); // (a page over them, at the top of the jump)
+  return { w: n * 26, moves: ["jump"] };
+}
+function moveSweetgum(o, dt) {
+  const ground = FLOOR - o.h;
+  if (o.y < ground || o.vy < 0) {
+    o.vy += GRAVITY * dt;
+    o.y += o.vy * dt;
+    if (o.y >= ground) {
+      o.y = ground;
+      o.vy = o.vy > 0.15 ? -o.vy * 0.3 : 0; // (one little bounce as it lands)
+    }
+  } else {
+    o.x -= SWEETGUM.roll * dt;
+    o.spin -= ((speed + SWEETGUM.roll) * dt) / SWEETGUM.r;
+  }
+}
+function drawSweetgum(o) {
+  const cx = o.x + o.w / 2,
+    cy = o.y + o.h / 2,
+    r = SWEETGUM.r;
+  oval(cx, FLOOR - 1, r, 2, "rgba(0, 0, 0, 0.2)");
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(o.spin);
+  for (let k = 0; k < 10; k++) {
+    const a = (k / 10) * Math.PI * 2,
+      c = Math.cos(a),
+      s = Math.sin(a);
+    poly("#4a3420", c * r * 0.7 - s * 2, s * r * 0.7 + c * 2, c * (r + 4), s * (r + 4), c * r * 0.7 + s * 2, s * r * 0.7 - c * 2);
+  }
+  oval(0, 0, r, r, "#6b4a2b");
+  oval(-2, -2, r * 0.45, r * 0.45, "#8a6440");
+  ctx.restore();
+}
+
+// --- Squirrel ---
+// It comes down the trunk of a tree beside the walk, hops onto the walk and runs at you, faster
+// than the walk moves: in dashes and freezes while it's far off, then straight in once it's close.
+const SQUIRREL = { w: 26, h: 16, climb: 0.28, run: 0.2, dash: 320, freeze: 300, near: 210 };
+function spawnSquirrel() {
+  const treeX = W + 70,
+    o = { type: "squirrel", tree: "squirrel", custom: true, moving: true, x: treeX - 20, w: 60, y: FLOOR - 200, h: 200, books: [], seed: Math.random() * 1000, treeX, sx: treeX - 13, sy: FLOOR - 100, on: "trunk", t: 0 };
+  obstacles.push(o);
+  return { w: 90, moves: ["jump"] };
+}
+function moveSquirrel(o, dt) {
+  const dx = speed * dt;
+  o.treeX -= dx;
+  o.sx -= dx;
+  o.t += dt;
+  if (o.on === "trunk") {
+    o.sy += SQUIRREL.climb * dt; // (down the trunk, head first)
+    if (o.sy >= FLOOR - SQUIRREL.h) {
+      o.sy = FLOOR - SQUIRREL.h;
+      o.on = "walk";
+      o.t = 0;
+    }
+  } else {
+    const far = o.sx - (player.x + player.w) > SQUIRREL.near,
+      phase = o.t % (SQUIRREL.dash + SQUIRREL.freeze);
+    o.running = !far || phase < SQUIRREL.dash;
+    if (o.running) o.sx -= SQUIRREL.run * dt;
+  }
+  // (its box runs from the squirrel to its tree, so the tree stays until both are gone)
+  o.x = Math.min(o.sx, o.treeX - 20);
+  o.w = Math.max(o.sx + SQUIRREL.w, o.treeX + 50) - o.x;
+}
+function drawSquirrel(o) {
+  // (its tree is drawn behind, with the scenery: see storyDrawBackdrop)
+  const grey = "#8f8a84",
+    light = "#d8d0c2",
+    { sx, sy } = o,
+    run = o.running ? Math.sin(runTime * 0.05) : 0;
+  ctx.save();
+  if (o.on === "trunk") {
+    // head down the trunk
+    ctx.translate(sx + 13, sy + 8);
+    ctx.rotate(-Math.PI / 2);
+    ctx.translate(-13, -8);
+  } else {
+    oval(sx + 13, FLOOR - 1, 12, 2.5, "rgba(0, 0, 0, 0.18)");
+    ctx.translate(sx, sy + (o.running ? -Math.abs(run) * 2 : 0));
+  }
+  // the tail: a big curl up behind (to the right: it runs left), flicking while it's frozen
+  const flick = !o.running && o.on === "walk" && !reduceMotion() ? Math.sin(runTime * 0.03) * 2 : 0;
+  oval(25, -4 + flick, 7, 11, grey);
+  oval(22, -12 + flick, 6, 6, grey);
+  oval(26, -5 + flick, 4, 8, light);
+  oval(13, 9, 11, 6.5, grey); // body
+  oval(11, 11, 7, 3.5, light); // belly
+  oval(3, 5, 5.5, 5, grey); // head
+  poly(grey, 2, 1, 4, -4, 6, 1); // ear
+  oval(1, 4, 1.2, 1.2, "#111"); // eye
+  oval(-2, 6, 1.2, 1, "#3a2a24"); // nose
+  R(6 + run * 3, 13, 3, 3, grey); // legs
+  R(18 - run * 3, 13, 3, 3, grey);
+  ctx.restore();
+}
+
+// The tree pieces, by kind (asked by storySpawnPiece).
+const TREE_PIECES = {
+  limb: spawnLimb,
+  swayLimb: spawnSwayLimb,
+  fallenLimb: spawnFallenLimb,
+  springLimb: spawnSpringLimb,
+  limbPath: spawnLimbPath,
+  snag: spawnSnag,
+  sweetgums: spawnSweetgums,
+  squirrel: spawnSquirrel,
+};
+function drawTreePiece(o) {
+  if (o.tree === "limb") drawLimb(o);
+  else if (o.tree === "sway") drawSwayLimb(o);
+  else if (o.tree === "fallen") drawFallenLimb(o);
+  else if (o.tree === "spring") drawSpringLimb(o);
+  else if (o.tree === "path") drawLimbPath(o);
+  else if (o.tree === "snag") drawSnag(o);
+  else if (o.tree === "sweetgum") drawSweetgum(o);
+  else if (o.tree === "squirrel") drawSquirrel(o);
+}
+// Is the book running into it (p: its box)? (Asked by hits, in deweydash.js, for anything `custom`.)
+function storyHits(o, p) {
+  if (o.tree === "limb") return boxHit(p, o.x, o.y, o.w, o.h);
+  if (o.tree === "sway") return boxHit(p, o.x, o.y, o.w, swayBottom(o) - o.y);
+  if (o.tree === "fallen")
+    return (
+      boxHit(p, o.x + o.butt, FLOOR - FALLEN.buttH, FALLEN.butt, FALLEN.buttH) || // the log on the walk
+      boxHit(p, o.x + o.crown, FALLEN.crownTop, FALLEN.crown, LIMB_UNDER - FALLEN.crownTop) // the crown over it
+    );
+  if (o.tree === "sweetgum") return boxHit(p, o.x, o.y, o.w, o.h, 3);
+  if (o.tree === "squirrel") return o.on === "walk" && boxHit(p, o.sx, o.sy, SQUIRREL.w, SQUIRREL.h, 3);
+  return false; // (a snag's limb is only bumped from below: see storyBonk)
+}
+// Things that move by themselves (asked by updateObstacles, in deweydash.js, for anything `moving`).
+function storyMoveObstacle(o, dt) {
+  if (o.tree === "sweetgum") moveSweetgum(o, dt);
+  else if (o.tree === "squirrel") moveSquirrel(o, dt);
+}
+
 // Outdoors, the hazards are what you'd find on a library lawn.
 function storyDrawObstacle(o) {
+  if (o.tree) {
+    drawTreePiece(o); // (a tree limb, or something from a tree: see below)
+    return true;
+  }
   if (o.toy) {
     drawToy(o); // (the children's wing's toys, in place of book stacks)
     return true;
@@ -2005,27 +2531,174 @@ function drawBird(o) {
       label("!", cx, o.y - 8, 18, "#c0392b", "Fraunces, Georgia, serif");
     }
   }
+  const pigeon = !o.charge && !o.dart && !o.swoop;
   const [body, wing, head] = o.charge
     ? ["#2a2a31", "#1c1c22", "#2a2a31"]
     : o.dart
       ? ["#3a7bd5", "#2c5ea8", "#5b93e0"]
       : o.swoop
         ? ["#6b4f3a", "#523b2a", "#4a3626"]
-        : ["#8c929b", "#6f747d", "#7d838c"];
+        : ["#7f8794", "#a3abb6", "#454b58"]; // (a pigeon: blue-grey, paler wings, a dark slate head)
   oval(cx, FLOOR - 1, 13, 3, "rgba(0, 0, 0, 0.16)");
-  const flap = Math.sin(runTime * 0.028 + o.phase);
+  const f = birdFlight(o);
   ctx.save();
-  ctx.translate(cx + shake, cy);
-  poly(wing, -2, -2, 8, -2, 3, -2 - 13 * flap); // the far wing
-  poly(body, 10, -2, 21, -7, 21, 3); // tail
+  ctx.translate(cx + shake, cy + f.lift); // (the lift is only drawn: where it can be hit doesn't move)
+  ctx.rotate(f.tilt);
+  birdWing(pigeon ? "#8a929e" : wing, -1, -2, 0.8, f); // the far wing
+  poly(body, 10, -2, 21, -7 + f.tail, 21, 3 + f.tail); // tail
+  if (pigeon) {
+    poly("#2b2f37", 18, -5.6 + f.tail * 0.8, 21, -7 + f.tail, 21, 3 + f.tail, 18, 2.4 + f.tail * 0.8); // its dark tail band
+  }
   oval(0, 0, 13, 7.5, body);
   if (o.swoop) oval(-5, 2, 7, 4.5, "#e07b39"); // a robin's red breast
-  if (!o.charge && !o.dart && !o.swoop) oval(-9, -1, 4, 3, "#6fa58f"); // a pigeon's shimmery neck
+  if (pigeon) {
+    oval(8, -3, 4, 2.4, "#c7ccd4"); // the pale rump
+    oval(-7, -1, 5, 4, "#5c9b84"); // the shimmery neck: green…
+    oval(-6, 1.5, 4, 2.8, "#8b6b9e"); // …and purple
+  }
   oval(-11, -4, 6, 5.5, head);
-  poly("#e3a33a", -16, -5, -22, -3, -16, -2); // beak
-  oval(-12, -5, 1.4, 1.4, "#111");
-  poly(wing, -3, -1, 9, -1, 4, -1 - 15 * flap); // the near wing
+  if (pigeon) {
+    poly("#3a3c42", -16, -5, -21, -3.5, -16, -2.5); // a dark beak…
+    oval(-15.6, -4.6, 1.7, 1.2, "#ebe8e1"); // …with its white cere
+    oval(-12, -5, 1.9, 1.9, "#e0782e"); // an orange eye
+    oval(-12, -5, 1, 1, "#111");
+  } else {
+    poly("#e3a33a", -16, -5, -22, -3, -16, -2); // beak
+    oval(-12, -5, 1.4, 1.4, "#111");
+  }
+  birdWing(wing, -2, -1, 1, f, pigeon ? "#22252b" : null); // the near wing (a pigeon's with its two black bars)
   ctx.restore();
+}
+// One wingbeat, at angle a (radians, going round once per beat): where the wing is, from 1 (all
+// the way up) to -1 (all the way down). The downstroke (the power stroke) is quicker than the
+// upstroke, as a real bird's is.
+function wingbeat(a) {
+  const u = (((a / (Math.PI * 2)) % 1) + 1) % 1;
+  return { pos: u < 0.4 ? Math.cos((u / 0.4) * Math.PI) : -Math.cos(((u - 0.4) / 0.6) * Math.PI) };
+}
+// How a bird is flying this frame, each kind in its own way (drawing only):
+// - pigeons flap steadily, then now and then glide a moment on wings held up in a V;
+// - blue jays fly in bursts, a few quick beats then a bound with their wings tucked in;
+// - robins flap as they climb and tuck their wings to dip (an undulating flight), tipping along
+//   their path, nose up as they rise and down as they fall;
+// - crows row along with slow, heavy beats, beat hard and fast as they wind up, and sweep their
+//   wings back to charge.
+// Returns the wing's place (inner: the arm; outer: the tip, a beat behind, so the wing bends at
+// the wrist and folds on the way up), how folded in it is (0 … 1), the body's lift and tilt and the
+// tail's dip.
+function birdFlight(o) {
+  const clamp = (v) => Math.max(0, Math.min(1, v));
+  let rate = 0.03, // radians per ms (about five beats a second)
+    flapping = 1, // 1: flapping, 0: holding its wings still (at `hold`, folded in by `fold`)
+    hold = 0.3,
+    fold = 0,
+    tilt = 0;
+  if (o.charge) {
+    const cs = chargeState(o);
+    rate = cs.winding ? 0.05 : 0.018;
+    if (cs.charging) (flapping = 0), (hold = 0.15), (fold = 0.85), (tilt = -0.12);
+  } else if (o.dart) {
+    rate = 0.04;
+    flapping = clamp((Math.sin(runTime * 0.0042 + o.phase) + 0.35) * 4);
+    hold = -0.1;
+    fold = 0.65;
+  } else if (o.swoop) {
+    // where it is in its rise and dive (see swoopBottom): rising while its underside goes up
+    const arg = (runTime / SWOOP_PERIOD_MS) * Math.PI * 2 + o.phase,
+      down = ((SWOOP_LOW - SWOOP_HIGH) / 2) * Math.cos(arg) * ((Math.PI * 2) / SWOOP_PERIOD_MS); // px per ms, + going down
+    rate = 0.034;
+    flapping = clamp(0.4 - Math.cos(arg) * 2.2);
+    hold = 0.05;
+    fold = 0.7;
+    tilt = -Math.atan2(down, Math.max(0.15, speed)) * 0.55;
+  } else return pigeonFlight(o);
+  const a = runTime * rate + o.phase * 7,
+    beat = wingbeat(a),
+    lag = wingbeat(a - 0.8).pos,
+    mix = (v) => hold + (v - hold) * flapping;
+  return {
+    inner: mix(beat.pos),
+    outer: mix(lag),
+    fold: fold * (1 - flapping),
+    // the body rides gently up and down against the wings (down a touch as they rise, up as they
+    // push down), smoothly: following the arm, never jumping
+    lift: 0.7 * beat.pos * flapping,
+    tilt,
+    tail: 0.5 * beat.pos * flapping,
+  };
+}
+// A pigeon's flight: flap, flap, glide, over and over. Its wings beat twice, then hold up in a V
+// while it glides, then beat again; it rises a little on the flaps and sinks back on the glide, a
+// gentle wave. (The wave is only drawn: where it can be hit stays as it was.)
+const PIGEON_BEAT_MS = 290, // one wingbeat
+  PIGEON_FLAPS = 2, // beats in a row…
+  PIGEON_GLIDE_MS = 520, // …then a glide this long
+  PIGEON_RISE = 3, // px it rises over the flaps (and sinks back gliding)
+  PIGEON_HOLD = 0.45, // its wings while gliding, raised (1 is all the way up)
+  PIGEON_LAG_MS = 35; // how far the wingtips trail the arm
+// Where a pigeon's arm is, t ms into its flap, flap, glide: the beats (from all the way up to all
+// the way up again), then the glide (easing down to the V, holding it, and easing back up).
+function pigeonWing(t) {
+  const flaps = PIGEON_FLAPS * PIGEON_BEAT_MS,
+    cycle = flaps + PIGEON_GLIDE_MS,
+    u = ((t % cycle) + cycle) % cycle;
+  if (u < flaps) return wingbeat((u / PIGEON_BEAT_MS) * Math.PI * 2).pos;
+  const g = (u - flaps) / PIGEON_GLIDE_MS,
+    ease = (v) => {
+      v = Math.max(0, Math.min(1, v));
+      return v * v * (3 - 2 * v);
+    },
+    s = Math.min(ease(g / 0.3), ease((1 - g) / 0.25));
+  return 1 - (1 - PIGEON_HOLD) * s;
+}
+function pigeonFlight(o) {
+  const cycle = PIGEON_FLAPS * PIGEON_BEAT_MS + PIGEON_GLIDE_MS,
+    t = runTime + (o.phase / (Math.PI * 2)) * cycle,
+    u = ((t % cycle) + cycle) % cycle,
+    flaps = PIGEON_FLAPS * PIGEON_BEAT_MS,
+    inner = pigeonWing(t),
+    // the wave: up over the flaps, back down over the glide (smoothly, with no corners)
+    wave =
+      u < flaps
+        ? (-PIGEON_RISE * (1 - Math.cos((Math.PI * u) / flaps))) / 2
+        : (-PIGEON_RISE * (1 + Math.cos((Math.PI * (u - flaps)) / PIGEON_GLIDE_MS))) / 2,
+    bob = Math.sin(runTime * 0.006 + o.phase) * 2; // (the bob it has in deweydash.js: the wave takes its place)
+  return {
+    inner,
+    outer: pigeonWing(t - PIGEON_LAG_MS),
+    fold: 0,
+    lift: wave - bob + 0.5 * inner,
+    tilt: 0,
+    tail: 0.5 * inner,
+  };
+}
+// A bird's wing, side on, from its shoulder at (sx, sy): the arm up (or down) to the wrist, then
+// the long flight feathers out to the tip, trailing back to the body. s: its size (the far wing's
+// a little smaller); f: how it's flying (see birdFlight); bars: the colour of two bars across the
+// arm, if it has them (a pigeon's).
+function birdWing(color, sx, sy, s, f, bars = null) {
+  const arm = 8 * s * (1 - 0.55 * f.fold),
+    hand = 9 * s * (1 - 0.6 * f.fold),
+    wx = sx + 1 + 2 * f.fold,
+    wy = sy - arm * f.inner,
+    tx = wx + 5 + 9 * f.fold + 2 * f.outer * f.outer, // (swept back a little at the top and bottom of the beat)
+    ty = wy - hand * f.outer,
+    // the trailing edge, from the body out to the wrist's side
+    bx = sx + 8,
+    by = sy + 1,
+    ex = wx + 7,
+    ey = (wy + sy) / 2 + 1;
+  poly(color, sx - 4, sy, wx, wy, tx, ty, ex, ey, bx, by);
+  if (!bars) return;
+  // across the arm, from its leading edge to its trailing edge, partway out
+  for (const t of [0.42, 0.68]) {
+    const ax = sx - 4 + (wx - (sx - 4)) * t,
+      ay = sy + (wy - sy) * t,
+      cx = bx + (ex - bx) * t,
+      cy = by + (ey - by) * t,
+      th = 1.5 * Math.sign(wy - sy || 1); // (thickness, outward along the wing)
+    poly(bars, ax, ay, cx, cy, cx, cy + th, ax, ay + th);
+  }
 }
 // A barn swallow coming down out of the sky (a diver: see diveBottom, in deweydash.js): glossy navy
 // back and long pointed wings, a rusty throat, a white belly and a deeply forked tail. It tips
@@ -3058,10 +3731,10 @@ function lawnAndWalk(x, w) {
   for (let k = Math.floor(distance / 23); k * 23 - distance < W; k++)
     R(k * 23 - distance, FLOOR + 22 + hash(k, 3) * (fh - 26), 2, 3, "#4a8233");
 }
+// A tree in the scenery, like the ones beside the walk (see drawTree): its shape picked by its size
+// and where it stands, so it stays the same as it scrolls by.
 function tree(cx, baseY, s) {
-  R(cx - 5 * s, baseY - 64 * s, 10 * s, 64 * s, "#5b4331");
-  for (const [dx, dy, r, c] of [[-26, -70, 30, "#3c7932"], [24, -74, 28, "#3c7932"], [0, -96, 34, "#4b8c3d"], [-14, -80, 26, "#5a9c46"], [16, -100, 22, "#5a9c46"]])
-    oval(cx + dx * s, baseY + dy * s, r * s, r * s * 0.92, c);
+  drawTree(cx, baseY, s * 0.72, Math.round(s * 100) * 7 + (baseY | 0));
 }
 function lampPost(cx) {
   R(cx - 2, FLOOR - 136, 4, 120, "#25272b");

@@ -147,3 +147,170 @@ function drawLogo(cx, top, h) {
   roundRect(cx - w / 2 - pad, top, w + pad * 2, h + pad * 2, Math.min(8, pad * 1.5));
   if (LOGO.complete && LOGO.naturalWidth) ctx.drawImage(LOGO, cx - w / 2, top + pad, w, h);
 }
+
+// ---------- Opening card ("GCLS presents") ----------
+// Every game opens with it, like a game company's studio card: on black, the library's full logo
+// drops in big in the middle with a gold glow, "presents" fades in under it, it holds for a
+// moment, then fades away and the black lifts off the game. A tap, click or key skips it.
+// game.html starts it (playStudioCard) before the game's script loads. It's drawn on its own
+// canvas laid over the game's, so a game needs nothing to have it; one that times its own
+// opening to it (Dewey Dash) asks afterStudioCard to be told when it's over.
+const FULL_LOGO = new Image();
+FULL_LOGO.src = "gcls-logo-color%20(5).svg";
+const FULL_LOGO_RATIO = 800 / 261.92, // width / height of the full logo
+  FULL_LOGO_PAD = 0.2; // its white plate's padding, as a share of its height
+const STUDIO_DROP_MS = 650, // the logo dropping in
+  STUDIO_PRESENTS_AT = STUDIO_DROP_MS + 150, // then "presents" fading in, once it has landed…
+  STUDIO_PRESENTS_MS = 500,
+  STUDIO_OUT_AT = STUDIO_PRESENTS_AT + STUDIO_PRESENTS_MS + 1300, // …holding a moment…
+  STUDIO_OUT_MS = 500, // …then fading back to black…
+  STUDIO_LIFT_AT = STUDIO_OUT_AT + STUDIO_OUT_MS + 150, // …and after a beat, the black lifting off the game
+  STUDIO_LIFT_MS = 400,
+  STUDIO_LOGO_WAIT = 1500; // the most to wait for the logo to load before starting anyway
+const studioCard = { playing: false, skipped: false, waiting: [] };
+
+// Has the opening card finished? fn(skipped) is called once it has (straight away if it already
+// has, or never played). skipped: true if a tap or key cut it short.
+function afterStudioCard(fn) {
+  if (studioCard.playing) studioCard.waiting.push(fn);
+  else fn(studioCard.skipped);
+}
+
+function playStudioCard(game) {
+  const cover = document.createElement("canvas");
+  cover.setAttribute("aria-hidden", "true");
+  cover.style.cssText =
+    "position:fixed;z-index:1000;border-radius:10px;touch-action:none;cursor:pointer;";
+  document.body.appendChild(cover);
+  const c = cover.getContext("2d");
+  studioCard.playing = true;
+  let start = null, // when the clock started (once the logo is in, or we've waited long enough)
+    lift = 0; // ms into the black lifting (cut short when skipped)
+  const opened = performance.now();
+
+  function finish(skipped) {
+    if (!studioCard.playing) return;
+    studioCard.playing = false;
+    studioCard.skipped = skipped;
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("keyup", swallow, true);
+    cover.remove();
+    for (const fn of studioCard.waiting.splice(0)) fn(skipped);
+  }
+  // While it plays, keys go to it and not the game (window, capturing: before any game sees them).
+  function swallow(e) {
+    e.stopImmediatePropagation();
+    if (e.code === "Space" || e.code.startsWith("Arrow") || e.code === "Enter") e.preventDefault();
+  }
+  function onKey(e) {
+    swallow(e);
+    if (!e.repeat) finish(true);
+  }
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", swallow, true);
+  cover.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    finish(true);
+  });
+  cover.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  function frame(now) {
+    if (!studioCard.playing) return;
+    if (start === null && ((FULL_LOGO.complete && FULL_LOGO.naturalWidth) || now - opened > STUDIO_LOGO_WAIT))
+      start = now;
+    const t = start === null ? 0 : now - start;
+    if (t >= STUDIO_LIFT_AT + STUDIO_LIFT_MS) return finish(false);
+
+    // sit exactly over the game's canvas (it can move or resize as the page lays out)
+    const r = game.getBoundingClientRect(),
+      dpr = window.devicePixelRatio || 1;
+    Object.assign(cover.style, {
+      left: r.left + "px",
+      top: r.top + "px",
+      width: r.width + "px",
+      height: r.height + "px",
+      borderRadius: getComputedStyle(game).borderRadius,
+    });
+    const pw = Math.round(r.width * dpr),
+      ph = Math.round(r.height * dpr);
+    if (cover.width !== pw || cover.height !== ph) {
+      cover.width = pw;
+      cover.height = ph;
+    }
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, r.width, r.height);
+    const black = 1 - Math.min(1, Math.max(0, (t - STUDIO_LIFT_AT) / STUDIO_LIFT_MS));
+    c.fillStyle = `rgba(0, 0, 0, ${black})`;
+    c.fillRect(0, 0, r.width, r.height);
+    if (start !== null) drawStudioCard(c, t, r.width, r.height);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+// The card itself, t ms in, on a W × H screen (c: the cover's context).
+function drawStudioCard(c, t, W, H) {
+  const p = Math.min(1, t / STUDIO_DROP_MS);
+  const fade = 1 - Math.min(1, Math.max(0, (t - STUDIO_OUT_AT) / STUDIO_OUT_MS));
+  if (p <= 0 || fade <= 0) return;
+  // the logo's height: 80, or less to fit a narrow screen
+  const h = Math.min(80, (W * 0.8) / (FULL_LOGO_RATIO + FULL_LOGO_PAD * 2)),
+    w = h * FULL_LOGO_RATIO,
+    pad = h * FULL_LOGO_PAD,
+    plateH = h + pad * 2,
+    x = W / 2,
+    top = (H - plateH) / 2 - 16, // (a little above the middle, to leave room for "presents")
+    cy = top + plateH / 2;
+  c.save();
+  c.globalAlpha = fade;
+  // the slow drift closer, from when it lands to when it's gone
+  const z = 1 + Math.max(0, t - STUDIO_DROP_MS) * 0.000015;
+  c.translate(x, cy);
+  c.scale(z, z);
+  c.translate(-x, -cy);
+  // the glow, once it lands (at about 70% of the drop)
+  const g = (t - STUDIO_DROP_MS * 0.7) / 1000;
+  if (g > 0 && g < 1) {
+    const gr = 100 + g * 220;
+    const glow = c.createRadialGradient(x, cy, 0, x, cy, gr);
+    glow.addColorStop(0, `rgba(212, 166, 74, ${0.55 * (1 - g)})`);
+    glow.addColorStop(1, "rgba(212, 166, 74, 0)");
+    c.fillStyle = glow;
+    c.fillRect(x - gr, cy - gr, gr * 2, gr * 2);
+  }
+  // the drop: falls from above, lands at 70%, a small bounce after
+  let dy;
+  if (p < 0.7) {
+    const q = p / 0.7;
+    dy = -(1 - q * q) * (top + plateH + 20); // speeding up as it falls
+  } else dy = -Math.sin(((p - 0.7) / 0.3) * Math.PI) * 8;
+  c.save();
+  c.globalAlpha *= Math.min(1, p * 3);
+  c.translate(0, dy);
+  // the logo, on a white plate so the brand colors stay true
+  const rad = Math.min(8, pad * 1.5),
+    px = x - w / 2 - pad,
+    pw = w + pad * 2;
+  c.fillStyle = "#ffffff";
+  c.beginPath();
+  c.moveTo(px + rad, top);
+  c.arcTo(px + pw, top, px + pw, top + plateH, rad);
+  c.arcTo(px + pw, top + plateH, px, top + plateH, rad);
+  c.arcTo(px, top + plateH, px, top, rad);
+  c.arcTo(px, top, px + pw, top, rad);
+  c.closePath();
+  c.fill();
+  if (FULL_LOGO.complete && FULL_LOGO.naturalWidth) c.drawImage(FULL_LOGO, x - w / 2, top + pad, w, h);
+  c.restore();
+  // "presents" fades in under it once it has landed
+  const pr = (t - STUDIO_PRESENTS_AT) / STUDIO_PRESENTS_MS;
+  if (pr > 0) {
+    c.globalAlpha *= Math.min(1, pr);
+    c.font = "italic 20px Fraunces, Georgia, serif";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillStyle = PAPER;
+    c.fillText("presents", x, top + plateH + 30);
+  }
+  c.restore();
+}
