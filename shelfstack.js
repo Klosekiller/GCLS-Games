@@ -15,50 +15,70 @@ let TOP = 0;
 let RES = 1;
 
 // ---------- Tunables (units: px and ms) ----------
-const COLS = 10,
-  ROWS = 20;
+const COLS = 10;
+let ROWS = 20; // (fewer on a short phone screen: see layoutGame)
 // Two layouts for the game (layoutGame picks one):
 //   desktop: the bookcase on the left, and a panel down the right (the logo, Next, Hold and the
 //     scores), past a red column;
 //   full screen (a phone held upright): a header across the top of the screen (beside the
-//     settings gear) with Hold, a sign with the logo and the scores, and Next, and the bookcase
-//     centred under it, as big as it can be: about a block's margin each side of it, and about
-//     four blocks of floor under it. (A shorter screen gets smaller blocks to keep that floor.)
+//     settings gear): a sign with the logo and the scores; the bookcase centred
+//     under it, as wide as it can be (about a block's margin each side of it); and under that, up
+//     to four blocks of floor, with the top of a book cart (as wide as the screen) coming up from
+//     the bottom of it: the next bundle stands on it on the left, and the one on hold on the right. A shorter screen gives up floor first, down to what
+//     the cart needs, then shelves (rows), down to MIN_ROWS, and only then gets
+//     smaller blocks.
 let SIDE = true, // the desktop layout?
   CELL = 28,
   BX = 30,
   BY = 64; // the board's top left
 const PX = 346,
   PW = 150; // the side panel
-const HEAD_H = 88,
-  HEAD_GAP = 20, // from the header to the bookcase's frame
+const HEAD_H = 68,
+  HEAD_GAP = 8, // from the header to the bookcase's frame
   FRAME = 12, // the bookcase's frame
-  FLOOR_CELLS = 4, // the floor under the bookcase, in blocks (full screen)
+  FLOOR_CELLS = 4, // the floor under the bookcase, in blocks, at most (full screen)
+  CART_SHOW = 58, // the book cart (full screen): how much of it shows above the screen's bottom…
+  CART_CELL = 30, // …and how big the next bundle's blocks are on it
+  FLOOR_MIN = CART_SHOW + 2 * CART_CELL + 14, // the least floor, in px: room for the cart and the bundle
+  MIN_ROWS = 14, // the fewest shelves the bookcase has (full screen)
   SIDE_CELLS = 1; // the margin each side of the bookcase, in blocks, frame and all (full screen)
 let HEAD_Y = 8; // the header's top (full screen)
 function layoutGame() {
   SIDE = !tallNow;
   if (SIDE) {
     CELL = 28;
+    ROWS = 20;
     BX = 30;
     BY = 64;
-    return;
+    return fitBoard();
   }
   const screenH = H + 2 * TOP, // (the whole screen, in layout px)
     above = 8 + HEAD_H + HEAD_GAP + FRAME; // the screen's top to the board's
-  CELL = Math.floor(Math.min(W / (COLS + 2 * SIDE_CELLS), (screenH - above - FRAME) / (ROWS + FLOOR_CELLS)));
-  // (any height to spare goes half above the header, half on the floor)
-  const spare = screenH - above - ROWS * CELL - FRAME - FLOOR_CELLS * CELL;
+  const room = screenH - above - FRAME - FLOOR_MIN; // (the height the shelves can have)
+  CELL = Math.floor(Math.min(W / (COLS + 2 * SIDE_CELLS), room / MIN_ROWS));
+  ROWS = Math.min(20, Math.floor(room / CELL));
+  // the floor takes what height is left, up to FLOOR_CELLS blocks (or FLOOR_MIN, if that's more);
+  // any more is split half above the header, half on the floor
+  const left = screenH - above - ROWS * CELL - FRAME,
+    spare = Math.max(0, left - Math.max(FLOOR_MIN, FLOOR_CELLS * CELL));
   HEAD_Y = -TOP + 8 + Math.floor(spare / 2);
   BX = Math.round((W - COLS * CELL) / 2);
   BY = HEAD_Y + HEAD_H + HEAD_GAP + FRAME;
+  fitBoard();
 }
-const HOLD_X = 56,
-  HOLD_W = 80,
-  SIGN_X = 144,
-  SIGN_W = 228,
-  NEXT_X = 380,
-  NEXT_W = 132;
+// Give the board ROWS shelves, adding or taking them away at the top (the screen turned during a
+// game, say), and keep the falling bundle where it was on the shelves below.
+function fitBoard() {
+  if (!board) return;
+  const d = ROWS - board.length;
+  if (!d) return;
+  if (d > 0) for (let i = 0; i < d; i++) board.unshift(Array(COLS).fill(null));
+  else board.splice(0, -d);
+  if (piece) piece.y += d;
+  clearingRows = clearingRows.map((r) => r + d).filter((r) => r >= 0);
+}
+const SIGN_X = 56,
+  SIGN_W = W - 8 - SIGN_X;
 const DAS = 170; // delay before a held left/right starts repeating
 const ARR = 50; // time between those repeats
 const SOFT_DROP_MS = 35;
@@ -558,43 +578,117 @@ function drawSidePanel() {
   });
 }
 
-// Full screen: the header. Hold on the left, the logo and the scores in the middle, Next on the
-// right.
+// Full screen: the header (a sign with the logo and the scores), and the book cart under the
+// bookcase, with the next bundle and the one on hold on it.
 function drawPanel() {
   if (SIDE) return drawSidePanel();
   const playing = state !== "ready";
 
-  panelBox(HOLD_X, HEAD_Y, HOLD_W, HEAD_H, touchOnly ? "HOLD" : "HOLD (C)");
-  if (holdType && playing) {
-    ctx.globalAlpha = holdUsed ? 0.35 : 1;
-    drawMini(holdType, HOLD_X + HOLD_W / 2, HEAD_Y + 54, 13);
-    ctx.globalAlpha = 1;
-  }
-
-  // the sign: the logo, and under it a row of scores
+  // the sign: the logo on the left, the scores in a row beside it (no level: no room to spare)
   panelBox(SIGN_X, HEAD_Y, SIGN_W, HEAD_H, "");
-  drawLogoWords(SIGN_X + SIGN_W / 2, HEAD_Y + 25, 17, 7);
+  drawLogoWords(SIGN_X + 58, HEAD_Y + HEAD_H / 2, 25, 10);
   const stats = [
     ["SCORE", score ?? 0],
     ["SHELVES", lines ?? 0],
-    ["LEVEL", level ?? 1],
     ["BEST", Math.max(best, score ?? 0)],
   ];
-  const colW = (SIGN_W - 8) / stats.length;
+  const sx = SIGN_X + 118,
+    colW = (SIGN_W - 118 - 6) / stats.length;
   stats.forEach(([label, value], i) => {
-    const cx = SIGN_X + 4 + colW * (i + 0.5);
-    text(label, cx, HEAD_Y + 63, "bold 10px system-ui, sans-serif", GOLD);
+    const cx = sx + colW * (i + 0.5);
+    text(label, cx, HEAD_Y + 23, "bold 12px system-ui, sans-serif", GOLD);
     // (a long number shrinks to fit its column)
     const str = Number(value).toLocaleString();
-    let size = 15;
+    let size = 27;
     ctx.font = `bold ${size}px Georgia, serif`;
-    while (size > 10 && ctx.measureText(str).width > colW - 6) ctx.font = `bold ${--size}px Georgia, serif`;
-    text(str, cx, HEAD_Y + 81, ctx.font, PAPER);
+    while (size > 12 && ctx.measureText(str).width > colW - 6) ctx.font = `bold ${--size}px Georgia, serif`;
+    text(str, cx, HEAD_Y + 55, ctx.font, PAPER);
   });
 
-  // Next: just the coming bundle
-  panelBox(NEXT_X, HEAD_Y, NEXT_W, HEAD_H, "NEXT");
-  if (playing && queue.length) drawMini(queue[0], NEXT_X + NEXT_W / 2, HEAD_Y + 54, 14);
+  drawCart(playing && queue.length ? queue[0] : null, playing ? holdType : null);
+}
+
+// The top of a book cart, rolled up from below the screen and as wide as it: a library book truck
+// as in Dewey Dash (red powder-coated steel, an end panel at each side with a handle loop rising
+// above the top shelf, and a shelf of books under the top one, running off the bottom of the
+// screen). On the top shelf stand the next bundle (left) and the one on hold (right, faded once
+// it's been used this turn), each over a card taped to the shelf's front: NEXT and ON HOLD.
+const CART = { body: "#a3182b", shade: "#6e0f1c", light: "#cf4a5e" };
+function drawCart(next, held) {
+  const s = 1.6, // (Dewey Dash's cart, scaled up)
+    c = CART,
+    x = 4,
+    w = W - 8,
+    top = H + TOP - CART_SHOW, // the top shelf
+    floorY = top + 72 * s, // (where the cart would stand, well below the screen)
+    pw = 13 * s, // the end panels
+    lip = 5 * s,
+    bottom = floorY - 13 * s,
+    mid = top + (bottom - top) * 0.48, // the shelf under the top one
+    inX = x + pw - 2 * s,
+    inW = w - 2 * pw + 4 * s,
+    rise = 16 * s;
+  R(inX, top, inW, bottom - top + lip, c.shade); // the middle divider, behind the books
+  // the books on the shelf under the top one, packed in (the same every time)
+  const rnd = seeded(29),
+    room = mid - top - lip - 3 * s;
+  for (let bx = inX + 3 * s; bx < inX + inW - 9 * s; ) {
+    const bw = (6 + rnd() * 6) * s,
+      bh = room * (0.68 + rnd() * 0.32),
+      p = PIECES[TYPES[Math.floor(rnd() * TYPES.length)]];
+    R(bx, mid - bh, bw, bh, p.color);
+    R(bx, mid - bh, Math.max(2, bw * 0.2), bh, p.dark);
+    R(bx + s, mid - bh + 3 * s, bw - 2 * s, 1.5 * s, GOLD);
+    bx += bw + s;
+  }
+  R(inX, mid, inW, lip, c.body); // its lip
+  R(inX, mid, inW, 1.5 * s, c.light);
+  // the end panels, each with its handle loop: a rounded tube standing up above the top shelf
+  for (const px of [x, x + w - pw]) {
+    R(px, top, pw, H + TOP - top, c.body);
+    R(px + 1.5 * s, top + 4 * s, 2 * s, H + TOP - top, c.light);
+    R(px + pw - 2 * s, top, 2 * s, H + TOP - top, c.shade);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    for (const [color, lw, dx] of [[c.body, 4 * s, 0], [c.light, 1.2 * s, -0.8 * s]]) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.moveTo(px + 2 * s + dx, top);
+      ctx.lineTo(px + 2 * s + dx, top - rise + pw / 2);
+      ctx.arc(px + pw / 2, top - rise + pw / 2, pw / 2 - 2 * s - dx, Math.PI, 0);
+      ctx.lineTo(px + pw - 2 * s, top);
+      ctx.stroke();
+    }
+    ctx.lineCap = "butt";
+    ctx.lineJoin = "miter";
+  }
+  // the top shelf
+  R(inX - 2 * s, top, inW + 4 * s, 6 * s, c.body);
+  R(inX - 2 * s, top, inW + 4 * s, 1.5 * s, c.light);
+  R(inX - 2 * s, top + 6 * s, inW + 4 * s, 1.5 * s, c.shade);
+  // the two spots on the top shelf: each a card, and a bundle standing over it
+  const spot = (cx, label, type, alpha) => {
+    ctx.font = "bold 13px system-ui, sans-serif";
+    const cw = ctx.measureText(label).width + 22,
+      ch = 24,
+      x0 = cx - cw / 2,
+      y0 = top + 4 * s;
+    R(x0 + 2, y0 + 2, cw, ch, "rgba(0, 0, 0, 0.3)");
+    R(x0, y0, cw, ch, "#fbf6e9");
+    R(cx - 10, y0 - 3, 20, 7, "rgba(240, 230, 190, 0.85)"); // (the tape)
+    ctx.textBaseline = "middle";
+    text(label, cx, y0 + ch / 2 + 2, "bold 13px system-ui, sans-serif", "#2a1c10");
+    ctx.textBaseline = "alphabetic";
+    if (!type) return;
+    const rows = PIECES[type].m.filter((row) => row.some(Boolean)).length;
+    ctx.globalAlpha = alpha;
+    drawMini(type, cx, top - (rows * CART_CELL) / 2, CART_CELL);
+    ctx.globalAlpha = 1;
+  };
+  const off = Math.round(inW / 4);
+  spot(W / 2 - off, "NEXT", next, 1);
+  spot(W / 2 + off, "ON HOLD", held, holdUsed ? 0.4 : 1);
 }
 
 // ---------- Start page, How to play, and buttons ----------
