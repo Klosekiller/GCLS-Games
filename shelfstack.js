@@ -1,4 +1,4 @@
-// Shelf Help: a falling-books puzzle set in the library.
+// Shelf Stack: a falling-books puzzle set in the library.
 // Fill a whole shelf (row) with books to clear it.
 
 // ---------- Setup ----------
@@ -6,6 +6,13 @@ const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
 const W = canvas.width,
   H = canvas.height;
+// Full screen (a phone held upright): the game takes over the whole screen like an app, the
+// same way Dewey Dash does. Everything is still laid out in the W × H area, which sits in the
+// middle; the canvas is TOP taller above and below it to match the screen's shape (the room, or
+// the start page's bookcase, carries on into it).
+let TOP = 0;
+// RES: the canvas has RES pixels for every layout pixel, so the game stays sharp on any screen.
+let RES = 1;
 
 // ---------- Tunables (units: px and ms) ----------
 const COLS = 10,
@@ -396,12 +403,17 @@ function drawBook(x, y, size, p, v) {
 }
 
 function drawRoom() {
-  R(0, 0, W, H, "#8b919a");
+  R(0, -TOP, W, H + 2 * TOP, "#8b919a");
   // red column between the bookcase and the panel
-  R(326, 0, 14, H - 8, "#c62a2f");
-  R(336, 0, 4, H - 8, "#a31f24");
+  R(326, -TOP, 14, H + TOP - 8, "#c62a2f");
+  R(336, -TOP, 4, H + TOP - 8, "#a31f24");
   // carpet
-  R(0, H - 8, W, 8, "#c3b493");
+  R(0, H - 8, W, 8 + TOP, "#c3b493");
+}
+// Cover the whole screen (in full screen, that reaches past the layout, above and below).
+function fillScreen(color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(0, -TOP, W, H + 2 * TOP);
 }
 
 function drawBoard() {
@@ -472,11 +484,12 @@ function panelBox(y, h, title) {
 }
 
 function drawPanel() {
-  // wood sign, like the Meeting Room lettering
-  R(PX, BY - 12, PW, 52, MAPLE);
-  R(PX, BY + 36, PW, 4, "#b07636");
-  drawLogo(PX + 22, BY - 5, 28);
-  text("Shelf Help", PX + 97, BY + 20, "bold 20px Georgia, serif", "#f4efe6");
+  // the game's logo, on a navy sign
+  R(PX, BY - 12, PW, 52, NAVY);
+  ctx.strokeStyle = MAPLE;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(PX + 1, BY - 11, PW - 2, 50);
+  drawGameLogo(PX + 22, BY - 6, 12, 20);
 
   panelBox(BY + 52, 150, "NEXT");
   for (let i = 0; i < 3 && i < queue.length; i++) {
@@ -507,21 +520,24 @@ function drawPanel() {
 }
 
 // ---------- Start page, How to play, and buttons ----------
-// The start page is a big bookcase: the wood sign with the name, the settings gear, Play and How
-// to play each sit on a shelf, with books filling in around them (see drawStartPage).
+// The start page is a big bookcase: the logo, the settings gear, Play and How to play each sit
+// on a shelf, with books filling in around them (see drawStartPage).
 
 // Each screen's buttons (null: a screen without any). Ones with `primary` are gold; a `toggle`
 // is drawn as a switch, on or off. (The settings gear isn't one of them: see settingsBtn.)
 function buttons(st = state) {
   if (st === "settings")
     return [
-      { x: W / 2 - 120, y: H / 2 - 30, w: 240, h: 50, label: "Sound", toggle: () => !muted, act: toggleMute },
-      { x: W / 2 - 80, y: H / 2 + 46, w: 160, h: 46, label: "Done", act: closeSettings, primary: true },
+      { x: W / 2 - 120, y: SET_Y + 88, w: 240, h: 50, label: "Sound", toggle: () => !muted, act: toggleMute },
+      // (not from a paused game: that would wipe the best score it may be about to beat)
+      ...(settingsFrom === "paused" ? [] : [{ x: W / 2 - 130, y: SET_Y + 152, w: 260, h: 44, label: "Reset progress", reset: true, act: pressReset }]),
+      { x: W / 2 - 80, y: SET_Y + 214, w: 160, h: 46, label: "Done", act: closeSettings, primary: true },
     ];
   if (st === "ready")
     return [
-      { x: W / 2 - 110, y: SHELVES[1] - 60, w: 220, h: 60, label: "Play", act: startGame, primary: true, big: true },
-      { x: W / 2 - 110, y: SHELVES[2] - 50, w: 220, h: 50, label: "How to play", act: openHelp },
+      // two books lying on their shelves, each on another book (see START_BOOKS)
+      { x: W / 2 - 142, y: SHELVES[1] - 82, w: 284, h: 66, label: "Play", act: startGame, book: PIECES.O, bands: "#8a6510" },
+      { x: W / 2 - 120, y: SHELVES[2] - 68, w: 240, h: 52, label: "How to play", act: openHelp, book: PIECES.I, bands: GOLD },
     ];
   if (st === "help")
     return [
@@ -552,8 +568,51 @@ function press(b) {
   b.act();
 }
 
+// A button drawn as a book lying on its side: its spine faces out, with two bands at each end and
+// a cream label in the middle. Picked, it has a ring around it (it doesn't lift: it's resting on
+// the book under it).
+function drawBookButton(b, picked) {
+  const { x, y, w, h, book: p } = b,
+    big = h >= 60,
+    top = big ? 5 : 4,
+    bottom = big ? 6 : 5;
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  roundRect(x, y + (big ? 6 : 4), w, h, 6);
+  ctx.fillStyle = p.color;
+  roundRect(x, y, w, h, 6);
+  R(x + 3, y, w - 6, top, p.light);
+  R(x + 2, y + h - bottom, w - 4, bottom, p.dark);
+  // the bands
+  const bw = big ? 4 : 3,
+    bgap = big ? 7 : 6,
+    bh = big ? 40 : 30,
+    by = y + top + (h - top - bottom - bh) / 2,
+    pad = big ? 14 : 12;
+  for (const bx of [x + pad, x + pad + bgap, x + w - pad - bw, x + w - pad - bw - bgap]) R(bx, by, bw, bh, b.bands);
+  // the label
+  const font = `bold ${big ? 26 : 17}px Georgia, serif`;
+  ctx.font = font;
+  const lw = ctx.measureText(b.label).width + (big ? 60 : 32),
+    lh = big ? 42 : 30,
+    cy = y + top + (h - top - bottom) / 2;
+  ctx.fillStyle = "#fbf6e9";
+  roundRect(x + w / 2 - lw / 2, cy - lh / 2, lw, lh, 4);
+  ctx.textBaseline = "middle";
+  text(b.label, x + w / 2, cy + 1, font, "#2a1c10");
+  ctx.textBaseline = "alphabetic";
+  if (picked) {
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = 3;
+    ctx.fillStyle = "transparent";
+    roundRect(x - 6 + 1.5, y - 6 + 1.5, w + 12 - 3, h + 14 - 3, 10); // (just its outline)
+    ctx.stroke();
+  }
+}
+
 function drawButton(b, picked) {
   if (b.toggle) return drawToggle(b, picked);
+  if (b.reset) return drawResetButton(b, picked);
+  if (b.book) return drawBookButton(b, picked);
   const lift = picked ? 2 : 0;
   // its shadow, then the button
   ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
@@ -580,18 +639,20 @@ function drawButtons(st = state) {
 }
 
 // ---------- Settings ----------
+const SET_Y = H / 2 - 150; // the Settings card's top
 // A gear in the top left corner (on every screen but game over: on the start page it sits on the
 // top shelf) opens Settings over whatever is showing; opened during a game, it pauses it. Done (or
 // Esc) goes back.
 function settingsBtn() {
   const st = state === "settings" ? settingsFrom : state;
-  return st === "ready" ? { x: GEAR_X, y: SHELVES[0] - 40, w: 40, h: 40 } : { x: 8, y: 8, w: 40, h: 40 };
+  return st === "ready" ? { x: GEAR_X, y: -TOP + CASE_SIDE + 8, w: 40, h: 40 } : { x: 8, y: 8, w: 40, h: 40 };
 }
 function settingsShown() {
   return state !== "over" && state !== "settings";
 }
 function openSettings() {
   settingsFrom = state === "playing" ? "paused" : state;
+  resetArmedAt = -Infinity;
   endGesture();
   held.left = held.right = held.down = false;
   moveDir = 0;
@@ -630,12 +691,11 @@ function drawSettingsButton() {
   ctx.fill();
 }
 function drawSettings() {
-  ctx.fillStyle = "rgba(26, 18, 12, 0.55)";
-  ctx.fillRect(0, 0, W, H);
-  const pw = 300,
-    ph = 220,
+  fillScreen("rgba(26, 18, 12, 0.55)");
+  const pw = 320,
+    ph = 292,
     px = W / 2 - pw / 2,
-    py = H / 2 - 118;
+    py = SET_Y;
   ctx.fillStyle = "rgba(26, 18, 12, 0.95)";
   roundRect(px, py, pw, ph, 12);
   ctx.strokeStyle = GOLD;
@@ -644,6 +704,52 @@ function drawSettings() {
   text("Settings", W / 2, py + 48, "bold 28px Georgia, serif", PAPER);
   R(W / 2 - 44, py + 60, 88, 3, GOLD);
   drawButtons();
+  // (from a paused game: where Reset progress went)
+  if (settingsFrom === "paused") {
+    ctx.textBaseline = "middle";
+    text("Reset progress is in Settings on the start page.", W / 2, py + 174, "italic 13px Georgia, serif", "#a9a294");
+    ctx.textBaseline = "alphabetic";
+  }
+}
+// Reset progress (the best score): as in Dewey Dash, the first press arms it (the button turns red
+// and asks again) and a second press within a few seconds erases. (Two presses rather than a
+// hold, so it works the same with a mouse, a finger or the keys.)
+const RESET_CONFIRM_MS = 3500;
+let resetArmedAt = -Infinity,
+  resetDoneAt = -Infinity; // (shows "Progress reset" for a moment)
+function pressReset() {
+  const now = performance.now();
+  if (now - resetArmedAt > RESET_CONFIRM_MS) {
+    resetArmedAt = now;
+    return;
+  }
+  resetArmedAt = -Infinity;
+  resetDoneAt = now;
+  best = 0;
+  newBest = false;
+  safeSet("shelf-best", 0);
+}
+function drawResetButton(b, picked) {
+  const now = performance.now(),
+    armed = now - resetArmedAt < RESET_CONFIRM_MS,
+    done = now - resetDoneAt < 2500,
+    red = "#c92a2f";
+  ctx.fillStyle = armed ? red : "rgba(201, 42, 47, 0.14)";
+  roundRect(b.x, b.y, b.w, b.h, 10);
+  ctx.strokeStyle = red;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (picked) {
+    ctx.strokeStyle = PAPER;
+    ctx.lineWidth = 3;
+    ctx.fillStyle = "transparent";
+    roundRect(b.x - 5, b.y - 5, b.w + 10, b.h + 10, 13); // (just its outline)
+    ctx.stroke();
+  }
+  ctx.textBaseline = "middle";
+  const label = done ? "Progress reset ✓" : armed ? "Press again to erase your best score" : b.label;
+  text(label, b.x + b.w / 2, b.y + b.h / 2 + 1, `bold ${armed ? 14 : 17}px Georgia, serif`, armed ? PAPER : "#f0a0a0");
+  ctx.textBaseline = "alphabetic";
 }
 // A toggle: its label on the left, a switch on the right (gold and to the right when on).
 function drawToggle(b, picked) {
@@ -679,23 +785,26 @@ function drawToggle(b, picked) {
 // The room behind the start page and How to play: just the wall and carpet, dimmed so the
 // words stand out (no red column: that's for the game's own layout).
 function drawMenuRoom() {
-  R(0, 0, W, H, "#8b919a");
-  R(0, H - 8, W, 8, "#c3b493");
+  R(0, -TOP, W, H + 2 * TOP, "#8b919a");
+  R(0, H - 8, W, 8 + TOP, "#c3b493");
   ctx.fillStyle = "rgba(26, 18, 12, 0.55)";
-  ctx.fillRect(0, 0, W, H - 8);
+  ctx.fillRect(0, -TOP, W, H + TOP - 8);
 }
 
 // Is this a touch screen with no mouse? (The words then talk about tapping, not keys.)
 const touchOnly = window.matchMedia && matchMedia("(hover: none)").matches;
 
 // The start page's bookcase: its frame, and the tops of its shelves (the last one, its floor).
+// In full screen the bookcase runs the whole height of the screen, so its shelves are taller.
 const CASE_SIDE = 18, // the frame's sides and top
   CASE_BASE = 34, // the plinth along the bottom (the hint is lettered on it)
   BOARD = 12; // a shelf's thickness
-const SHELVES = [150, 300, 440, H - CASE_BASE];
+// Four shelves: the logo; Play; How to play; the best score. (Set by layoutStart.)
+let SHELVES = [],
+  START_BOOKS = [];
 
-// The books around the things on the shelves, made once (a seeded shuffle, so they're the same
-// every time). Each is upright, or lying in a pile (`lying`).
+// The books on the shelves, made once for each layout (a seeded shuffle, so they're the same
+// every time). Each is upright, or lying flat (`lying`).
 function seeded(seed) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -704,20 +813,23 @@ function seeded(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-// Upright books from x0 to x1 on a shelf (base: its top), between hMin and hMax tall.
-function bookRow(x0, x1, base, hMin, hMax, seed) {
+// A group of n upright books on a shelf (base: its top), from x rightwards (or, given a negative
+// n, ending at x), each 50 to 74 tall. They're all short of the shelf above, and the groups
+// leave gaps between them, so the back of the bookcase shows.
+function bookGroup(x, base, n, seed) {
   const rnd = seeded(seed),
     out = [];
-  let x = x0;
-  while (true) {
+  let at = 0;
+  for (let i = 0; i < Math.abs(n); i++) {
     const w = 13 + Math.floor(rnd() * 9);
-    if (x + w > x1) break;
-    out.push({ x, y: base, w, h: hMin + rnd() * (hMax - hMin), p: PIECES[TYPES[Math.floor(rnd() * TYPES.length)]], band: rnd() < 0.5 });
-    x += w + 1;
+    out.push({ x: at, y: base, w, h: 50 + rnd() * 24, p: PIECES[TYPES[Math.floor(rnd() * TYPES.length)]], band: rnd() < 0.5 });
+    at += w + 1;
   }
+  const dx = n < 0 ? x - (at - 1) : x;
+  for (const b of out) b.x += dx;
   return out;
 }
-// A pile of books lying flat, n of them, centred on cx.
+// A pile of n books lying flat, centred on cx.
 function bookPile(cx, base, n, seed) {
   const rnd = seeded(seed),
     out = [];
@@ -732,23 +844,27 @@ function bookPile(cx, base, n, seed) {
 }
 const L0 = CASE_SIDE + 8, // the inside's left and right, less a little room
   R0 = W - CASE_SIDE - 8;
-const GEAR_X = L0 + 6, // the settings gear's left edge, on the top shelf
-  SIGN_X = 122; // the sign's left edge (it's 316 wide: see drawStartPage)
-const START_BOOKS = [
-  // top shelf: a couple between the gear and the sign, and a few past the sign
-  ...bookRow(GEAR_X + 48, SIGN_X - 6, SHELVES[0], 56, 84, 2),
-  ...bookRow(SIGN_X + 316 + 8, R0, SHELVES[0], 70, 104, 1),
-  // Play's shelf
-  ...bookRow(L0, W / 2 - 122, SHELVES[1], 84, 124, 3),
-  ...bookRow(W / 2 + 122, R0, SHELVES[1], 84, 124, 4),
-  // How to play's shelf: a pile, then books
-  ...bookPile(L0 + 34, SHELVES[2], 4, 5),
-  ...bookRow(L0 + 72, W / 2 - 122, SHELVES[2], 70, 110, 6),
-  ...bookRow(W / 2 + 122, R0, SHELVES[2], 70, 112, 7),
-  // the bottom shelf, with the best score standing in the middle
-  ...bookRow(L0, W / 2 - 70, SHELVES[3], 96, 136, 8),
-  ...bookRow(W / 2 + 70, R0, SHELVES[3], 96, 136, 9),
-];
+const GEAR_X = CASE_SIDE + 8; // the settings gear: in the top shelf's top left corner
+function layoutStart() {
+  const room = (H + 2 * TOP - CASE_SIDE - CASE_BASE - 3 * BOARD) / 4; // (each shelf's height inside)
+  SHELVES = [0, 1, 2, 3].map((i) => -TOP + CASE_SIDE + (i + 1) * room + i * BOARD);
+  const [s0, s1, s2, s3] = SHELVES;
+  START_BOOKS = [
+    // the logo's shelf: a few books past the logo
+    ...bookGroup(R0 - 6, s0, -4, 81),
+    // Play's shelf: a couple either side, and the red book Play lies on
+    ...bookGroup(W / 2 - 160, s1, -2, 64),
+    ...bookGroup(W / 2 + 162, s1, 3, 65),
+    { lying: true, x: W / 2 - 152, y: s1, w: 304, h: 16, p: PIECES.Z },
+    // How to play's shelf, the same with a green one
+    ...bookGroup(L0 + 4, s2, 3, 66),
+    ...bookGroup(R0, s2, -2, 67),
+    { lying: true, x: W / 2 - 130, y: s2, w: 260, h: 16, p: PIECES.S },
+    // the bottom shelf: the best score stands in the middle
+    ...bookPile(L0 + 50, s3, 2, 73),
+    ...bookGroup(W / 2 + 84, s3, 4, 69),
+  ];
+}
 function drawShelfBook(b) {
   const { p } = b;
   if (b.lying) {
@@ -769,13 +885,90 @@ function drawShelfBook(b) {
   if (b.band) R(b.x + 3, top + b.h * 0.38, b.w - 6, b.h * 0.14, p.light); // a label
 }
 
+// ---------- The game's logo ----------
+// "shelf" over "stack" (Outfit, heavy), a maple shelf line between them, and beside them an S of
+// four squares, each square two upright books as on the game's shelves (design board: "Shelf
+// Stack Logo", 5b, take A). The font comes in through game.html (data-font).
+const LOGO_FONT = "Outfit, 'Trebuchet MS', system-ui, sans-serif";
+const MARK = [
+  // column, row and colors of each square of the S
+  { c: 1, r: 0, p: PIECES.O },
+  { c: 2, r: 0, p: PIECES.Z },
+  { c: 0, r: 1, p: PIECES.I },
+  { c: 1, r: 1, p: PIECES.S },
+];
+// The S mark, its top left at (x, y): squares `cell` wide with `gap` between (3 × 2 of them).
+function drawBookMark(x, y, cell, gap) {
+  for (const m of MARK) {
+    const cx = x + m.c * (cell + gap),
+      cy = y + m.r * (cell + gap),
+      part = (l, t, w, h, color) => R(cx + (cell * l) / 100, cy + (cell * t) / 100, (cell * w) / 100, (cell * h) / 100, color);
+    part(0, 4, 48, 96, m.p.color); // the left book…
+    part(0, 4, 13, 96, m.p.dark);
+    part(16, 15, 26, 7, GOLD);
+    part(16, 82, 26, 7, GOLD);
+    part(52, 18, 48, 82, m.p.light); // …and a shorter, lighter one beside it
+    part(58, 28, 36, 7, GOLD);
+    part(58, 82, 36, 7, GOLD);
+  }
+}
+// The whole logo, its top left at (x, y): the mark's squares `cell` wide, the words `size` px.
+// Returns how wide it came out.
+function drawGameLogo(x, y, cell, size) {
+  const gap = Math.max(2, Math.round(cell / 9)),
+    markW = cell * 3 + gap * 2,
+    markH = cell * 2 + gap;
+  ctx.font = `800 ${size}px ${LOGO_FONT}`;
+  const wordW = Math.max(ctx.measureText("shelf").width, ctx.measureText("stack").width);
+  // the words: "shelf", the shelf line, "stack" (each word about 0.72 of size tall)
+  const tx = x + markW + Math.round(cell * 0.55),
+    line1 = y + size * 0.74,
+    bar = line1 + size * 0.16,
+    barH = Math.max(2, Math.round(size / 9)),
+    line2 = bar + barH + size * 0.86;
+  drawBookMark(x, line2 - markH, cell, gap); // (standing on the same line as "stack")
+  ctx.textAlign = "left";
+  ctx.fillStyle = PAPER;
+  ctx.fillText("shelf", tx, line1);
+  ctx.fillStyle = MAPLE;
+  roundRect(tx, bar, wordW, barH, barH / 2);
+  ctx.fillStyle = GOLD;
+  ctx.fillText("stack", tx, line2);
+  return tx + wordW - x;
+}
+// The start page's logo: just its words (no S mark), `size` px, with "stack" set in by `indent`
+// (a small step, as Dewey Dash does with "Dash") and the shelf line running the width of both.
+// Its ink is centred on (cx, cy). (Design board: "Shelf Stack Logo", Start page, Words 2.)
+function drawLogoWords(cx, cy, size, indent) {
+  ctx.font = `800 ${size}px ${LOGO_FONT}`;
+  ctx.textAlign = "left"; // (the ink's measured from where the text's drawn, which this sets)
+  const sh = ctx.measureText("shelf"),
+    st = ctx.measureText("stack");
+  const barH = Math.max(2, Math.round(size / 9)),
+    gap = size * 0.16 + barH + size * 0.86, // "shelf"'s baseline to "stack"'s
+    up = sh.actualBoundingBoxAscent || size * 0.75, // (how far "shelf" rises above its baseline…
+    down = st.actualBoundingBoxDescent || 0, // …and "stack" dips below its own)
+    left = -(st.actualBoundingBoxLeft || 0),
+    right = indent + (st.actualBoundingBoxRight || st.width);
+  const x = cx - (left + right) / 2,
+    line1 = cy - (up + gap + down) / 2 + up;
+  ctx.fillStyle = PAPER;
+  ctx.fillText("shelf", x, line1);
+  ctx.fillStyle = MAPLE;
+  roundRect(x, line1 + size * 0.16, indent + st.width, barH, barH / 2);
+  ctx.fillStyle = GOLD;
+  ctx.fillText("stack", x + indent, line1 + gap);
+}
+
 function drawStartPage() {
   // the bookcase: maple frame, dark back (faint planks), and its shelves
-  R(0, 0, W, H, "#cda46c");
-  R(0, 0, W, 4, "#e0b97f");
-  R(CASE_SIDE, CASE_SIDE, W - CASE_SIDE * 2, H - CASE_SIDE - CASE_BASE, "#3a2e25");
-  for (let x = CASE_SIDE + 70; x < W - CASE_SIDE; x += 70) R(x, CASE_SIDE, 2, H - CASE_SIDE - CASE_BASE, "rgba(0, 0, 0, 0.18)");
-  R(CASE_SIDE, CASE_SIDE, W - CASE_SIDE * 2, 3, "rgba(0, 0, 0, 0.35)");
+  const top = -TOP,
+    inH = H + 2 * TOP - CASE_SIDE - CASE_BASE; // (the inside's height)
+  R(0, top, W, H + 2 * TOP, "#cda46c");
+  R(0, top, W, 4, "#e0b97f");
+  R(CASE_SIDE, top + CASE_SIDE, W - CASE_SIDE * 2, inH, "#3a2e25");
+  for (let x = CASE_SIDE + 70; x < W - CASE_SIDE; x += 70) R(x, top + CASE_SIDE, 2, inH, "rgba(0, 0, 0, 0.18)");
+  R(CASE_SIDE, top + CASE_SIDE, W - CASE_SIDE * 2, 3, "rgba(0, 0, 0, 0.35)");
   for (let i = 0; i < SHELVES.length; i++) {
     const y = SHELVES[i];
     if (i < SHELVES.length - 1) {
@@ -791,44 +984,22 @@ function drawStartPage() {
     }
   }
   // the plinth
-  R(0, H - CASE_BASE, W, 3, "#e0b97f");
-  R(0, H - 4, W, 4, "#a67f4d");
+  R(0, H + TOP - CASE_BASE, W, 3, "#e0b97f");
+  R(0, H + TOP - 4, W, 4, "#a67f4d");
 
   for (const b of START_BOOKS) drawShelfBook(b);
 
-  // the wood sign, standing on the top shelf
-  const sw = 316,
-    sh = 92,
-    sx = SIGN_X, // (a little right of centre, to leave the gear room)
-    sy = SHELVES[0] - sh;
-  ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
-  roundRect(sx + 4, sy + 4, sw, sh - 4, 8);
-  ctx.fillStyle = MAPLE;
-  roundRect(sx, sy, sw, sh, 8);
+  // the logo, centred in the top shelf (with a little shadow on the bookcase's back)
   ctx.save();
-  ctx.clip();
-  ctx.strokeStyle = "rgba(120, 72, 30, 0.18)"; // the grain
-  ctx.lineWidth = 1.5;
-  for (let i = 0; i < 5; i++) {
-    const gy = sy + 12 + i * 17;
-    ctx.beginPath();
-    ctx.moveTo(sx, gy);
-    ctx.bezierCurveTo(sx + 100, gy - 6, sx + 210, gy + 6, sx + sw, gy - 2);
-    ctx.stroke();
-  }
-  R(sx, sy + sh - 6, sw, 6, "#b07636");
-  ctx.restore();
-  drawLogo(sx + 44, sy + 16, 46);
-  ctx.save();
-  ctx.shadowColor = "rgba(60, 34, 12, 0.6)";
-  ctx.shadowOffsetY = 2;
-  ctx.shadowBlur = 3;
-  text("Shelf Help", sx + 192, sy + 58, "bold 42px Georgia, serif", "#fffaf0");
+  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+  ctx.shadowOffsetY = 3;
+  ctx.shadowBlur = 4;
+  drawLogoWords(W / 2, (top + CASE_SIDE + SHELVES[0]) / 2, 60, 26);
   ctx.restore();
 
   drawButtons("ready");
 
-  // the best score, on a little framed card standing on the bottom shelf
+  // the best score, on a little framed card standing on its shelf
   const cw = 124,
     ch = 70,
     cx = W / 2 - cw / 2,
@@ -841,7 +1012,7 @@ function drawStartPage() {
 
   // lettered on the plinth
   ctx.textBaseline = "middle";
-  text(touchOnly ? "Tap Play to start" : "Enter to play · H how to play · M sound on/off", W / 2, H - CASE_BASE / 2 + 1, "bold 13px Georgia, serif", "#5e3f24");
+  text(touchOnly ? "Tap Play to start" : "Enter to play · H how to play · M sound on/off", W / 2, H + TOP - CASE_BASE / 2 + 1, "bold 13px Georgia, serif", "#5e3f24");
   ctx.textBaseline = "alphabetic";
 }
 
@@ -908,8 +1079,7 @@ function helpIcon(i, x, y) {
 
 // Game over: the score, and Play again / Menu.
 function drawOver() {
-  ctx.fillStyle = "rgba(26, 18, 12, 0.5)";
-  ctx.fillRect(0, 0, W, H);
+  fillScreen("rgba(26, 18, 12, 0.5)");
   const pw = 320,
     ph = 236,
     px = W / 2 - pw / 2,
@@ -931,8 +1101,7 @@ function drawOver() {
 }
 
 function overlay(title, sub, extra) {
-  ctx.fillStyle = "rgba(26, 18, 12, 0.45)";
-  ctx.fillRect(0, 0, W, H);
+  fillScreen("rgba(26, 18, 12, 0.45)");
   const widths = [["bold 34px Georgia, serif", title], ["18px Georgia, serif", sub], ["15px Georgia, serif", extra || ""]].map(
     ([font, t]) => ((ctx.font = font), ctx.measureText(t).width)
   );
@@ -950,6 +1119,7 @@ function overlay(title, sub, extra) {
 }
 
 function draw() {
+  ctx.setTransform(RES, 0, 0, RES, 0, TOP * RES); // (layout px, with y 0 at the layout's top)
   const st = state === "settings" ? settingsFrom : state;
   drawScreen(st);
   if (st !== "over") drawSettingsButton();
@@ -982,12 +1152,64 @@ function drawScreen(st) {
   if (st === "over") drawOver();
 }
 
+// ---------- Screen size ----------
+// Full screen on a phone held upright (the page sees it's taller than it's wide, and narrow).
+function wantTop() {
+  if (!(window.innerHeight > window.innerWidth && window.innerWidth <= 600)) return -1;
+  return Math.max(0, Math.round(((W * window.innerHeight) / window.innerWidth - H) / 2));
+}
+let tallNow = false;
+function applyLayout() {
+  const t = wantTop();
+  tallNow = t >= 0;
+  TOP = Math.max(0, t);
+  document.documentElement.classList.toggle("fullscreen", tallNow);
+  canvas.width = W; // (fitRes, below, sets the real resolution once the page has sized it)
+  canvas.height = H + 2 * TOP;
+  RES = 1;
+  layoutStart();
+  fitCanvas();
+  fitRes();
+}
+// Full screen: size the canvas to fill the screen exactly. Otherwise the page's CSS sizes it.
+function fitCanvas() {
+  if (!tallNow) {
+    canvas.style.width = canvas.style.height = "";
+    return;
+  }
+  const k = Math.min(window.innerWidth / W, window.innerHeight / (H + 2 * TOP));
+  canvas.style.width = W * k + "px";
+  canvas.style.height = (H + 2 * TOP) * k + "px";
+}
+// Match the canvas's resolution to the screen pixels it covers, so the game is never blurry
+// (capped at about 3.2 million pixels, so a big phone screen doesn't make each frame too slow).
+function fitRes() {
+  const shown = canvas.getBoundingClientRect().width * (window.devicePixelRatio || 1);
+  if (!shown) return;
+  const cap = Math.sqrt(3.2e6 / (W * (H + 2 * TOP)));
+  const res = Math.min(3, cap, Math.max(1, Math.ceil((shown / W) * 4) / 4)); // (in quarter steps)
+  if (res === RES) return;
+  RES = res;
+  canvas.width = Math.round(W * RES);
+  canvas.height = Math.round((H + 2 * TOP) * RES);
+}
+applyLayout();
+window.addEventListener("resize", () => {
+  const t = wantTop();
+  if (t >= 0 !== tallNow || Math.max(0, t) !== TOP) applyLayout();
+  else {
+    fitCanvas();
+    fitRes();
+  }
+});
+
 // ---------- Main loop ----------
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(now - last, 50); // clamp so tab-switching doesn't skip ahead
   last = now;
   update(dt);
+  fitRes(); // (cheap, and catches the page settling the canvas's size after it loads)
   draw();
   requestAnimationFrame(frame);
 }
@@ -1079,7 +1301,7 @@ function menuKey(e) {
 // Where on the canvas (in its own pixels) a pointer is, and which button it's on (-1: none).
 function toCanvas(e) {
   const r = canvas.getBoundingClientRect();
-  return [((e.clientX - r.left) * W) / r.width, ((e.clientY - r.top) * H) / r.height];
+  return [((e.clientX - r.left) * W) / r.width, ((e.clientY - r.top) * (H + 2 * TOP)) / r.height - TOP];
 }
 function buttonAt(list, [x, y]) {
   return list.findIndex((b) => x >= b.x && x <= b.x + b.w && y >= b.y - 2 && y <= b.y + b.h);
