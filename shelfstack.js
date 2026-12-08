@@ -529,8 +529,11 @@ function buttons(st = state) {
   if (st === "settings")
     return [
       { x: W / 2 - 120, y: SET_Y + 88, w: 240, h: 50, label: "Sound", toggle: () => !muted, act: toggleMute },
-      // (not from a paused game: that would wipe the best score it may be about to beat)
-      ...(settingsFrom === "paused" ? [] : [{ x: W / 2 - 130, y: SET_Y + 152, w: 260, h: 44, label: "Reset progress", reset: true, act: pressReset }]),
+      // From a paused game, Quit game takes Reset progress's place (resetting then would wipe the
+      // best score the game may be about to beat).
+      settingsFrom === "paused"
+        ? { x: W / 2 - 130, y: SET_Y + 152, w: 260, h: 44, label: "Quit game", act: quitGame }
+        : { x: W / 2 - 130, y: SET_Y + 152, w: 260, h: 44, label: "Reset progress", reset: true, act: pressReset },
       { x: W / 2 - 80, y: SET_Y + 214, w: 160, h: 46, label: "Done", act: closeSettings, primary: true },
     ];
   if (st === "ready")
@@ -544,6 +547,11 @@ function buttons(st = state) {
       { x: W / 2 - 150, y: 568, w: 140, h: 46, label: "Back", act: openStart },
       { x: W / 2 + 10, y: 568, w: 140, h: 46, label: "Play", act: startGame, primary: true },
     ];
+  if (st === "paused")
+    return [
+      { x: W / 2 - 140, y: H / 2 + 44, w: 134, h: 44, label: "Resume", act: togglePause, primary: true },
+      { x: W / 2 + 6, y: H / 2 + 44, w: 134, h: 44, label: "Quit", act: quitGame },
+    ];
   if (st === "over")
     return [
       { x: W / 2 - 140, y: H / 2 + 56, w: 134, h: 44, label: "Play again", act: startGame, primary: true },
@@ -554,6 +562,18 @@ function buttons(st = state) {
 function openStart() {
   state = "ready";
   sel = 0;
+}
+// Quit the game being played and go back to the start page (a score that beats the best still
+// counts as the best).
+function quitGame() {
+  endGesture();
+  held.left = held.right = held.down = false;
+  moveDir = 0;
+  if (score > best) {
+    best = score;
+    safeSet("shelf-best", best);
+  }
+  openStart();
 }
 function openHelp() {
   state = "help";
@@ -704,12 +724,6 @@ function drawSettings() {
   text("Settings", W / 2, py + 48, "bold 28px Georgia, serif", PAPER);
   R(W / 2 - 44, py + 60, 88, 3, GOLD);
   drawButtons();
-  // (from a paused game: where Reset progress went)
-  if (settingsFrom === "paused") {
-    ctx.textBaseline = "middle";
-    text("Reset progress is in Settings on the start page.", W / 2, py + 174, "italic 13px Georgia, serif", "#a9a294");
-    ctx.textBaseline = "alphabetic";
-  }
 }
 // Reset progress (the best score): as in Dewey Dash, the first press arms it (the button turns red
 // and asks again) and a second press within a few seconds erases. (Two presses rather than a
@@ -801,7 +815,8 @@ const CASE_SIDE = 18, // the frame's sides and top
   BOARD = 12; // a shelf's thickness
 // Four shelves: the logo; Play; How to play; the best score. (Set by layoutStart.)
 let SHELVES = [],
-  START_BOOKS = [];
+  START_BOOKS = [],
+  BOOK_TALL = 100; // the tallest a book on them stands (set by layoutStart, from the shelves' height)
 
 // The books on the shelves, made once for each layout (a seeded shuffle, so they're the same
 // every time). Each is upright, or lying flat (`lying`).
@@ -814,15 +829,17 @@ function seeded(seed) {
   };
 }
 // A group of n upright books on a shelf (base: its top), from x rightwards (or, given a negative
-// n, ending at x), each 50 to 74 tall. They're all short of the shelf above, and the groups
-// leave gaps between them, so the back of the bookcase shows.
+// n, ending at x), each three quarters to all of BOOK_TALL, so they're in step with the shelves
+// and the button books. They're all short of the shelf above, and the groups leave gaps between
+// them, so the back of the bookcase shows.
 function bookGroup(x, base, n, seed) {
   const rnd = seeded(seed),
     out = [];
   let at = 0;
   for (let i = 0; i < Math.abs(n); i++) {
-    const w = 13 + Math.floor(rnd() * 9);
-    out.push({ x: at, y: base, w, h: 50 + rnd() * 24, p: PIECES[TYPES[Math.floor(rnd() * TYPES.length)]], band: rnd() < 0.5 });
+    const h = BOOK_TALL * (0.75 + rnd() * 0.25),
+      w = Math.round(h * (0.2 + rnd() * 0.07));
+    out.push({ x: at, y: base, w, h, p: PIECES[TYPES[Math.floor(rnd() * TYPES.length)]], band: rnd() < 0.5 });
     at += w + 1;
   }
   const dx = n < 0 ? x - (at - 1) : x;
@@ -835,8 +852,8 @@ function bookPile(cx, base, n, seed) {
     out = [];
   let y = base;
   for (let i = 0; i < n; i++) {
-    const w = 52 + rnd() * 16,
-      h = 11 + Math.floor(rnd() * 4);
+    const w = BOOK_TALL * (0.8 + rnd() * 0.15),
+      h = Math.round(BOOK_TALL * (0.16 + rnd() * 0.05));
     out.push({ lying: true, x: cx - w / 2 + (rnd() - 0.5) * 6, y, w, h, p: PIECES[TYPES[Math.floor(rnd() * TYPES.length)]] });
     y -= h;
   }
@@ -849,20 +866,22 @@ function layoutStart() {
   const room = (H + 2 * TOP - CASE_SIDE - CASE_BASE - 3 * BOARD) / 4; // (each shelf's height inside)
   SHELVES = [0, 1, 2, 3].map((i) => -TOP + CASE_SIDE + (i + 1) * room + i * BOARD);
   const [s0, s1, s2, s3] = SHELVES;
+  // (a bigger screen's taller shelves get taller books, but not towers)
+  BOOK_TALL = Math.min(room * 0.84, 125);
   START_BOOKS = [
     // the logo's shelf: a few books past the logo
-    ...bookGroup(R0 - 6, s0, -4, 81),
-    // Play's shelf: a couple either side, and the red book Play lies on
-    ...bookGroup(W / 2 - 160, s1, -2, 64),
-    ...bookGroup(W / 2 + 162, s1, 3, 65),
+    ...bookGroup(R0 - 4, s0, -4, 81),
+    // Play's shelf: a few either side, and the red book Play lies on
+    ...bookGroup(W / 2 - 154, s1, -3, 62),
+    ...bookGroup(W / 2 + 160, s1, 3, 65),
     { lying: true, x: W / 2 - 152, y: s1, w: 304, h: 16, p: PIECES.Z },
     // How to play's shelf, the same with a green one
     ...bookGroup(L0 + 4, s2, 3, 66),
     ...bookGroup(R0, s2, -2, 67),
     { lying: true, x: W / 2 - 130, y: s2, w: 260, h: 16, p: PIECES.S },
     // the bottom shelf: the best score stands in the middle
-    ...bookPile(L0 + 50, s3, 2, 73),
-    ...bookGroup(W / 2 + 84, s3, 4, 69),
+    ...bookPile(L0 + 62, s3, 3, 73),
+    ...bookGroup(W / 2 + 86, s3, 4, 69),
   ];
 }
 function drawShelfBook(b) {
@@ -872,17 +891,18 @@ function drawShelfBook(b) {
     R(b.x, b.y - b.h, b.w, b.h, p.color);
     R(b.x, b.y - b.h, b.w, 2, p.light);
     R(b.x, b.y - 2, b.w, 2, p.dark);
-    R(b.x + 6, b.y - b.h + 3, 2, b.h - 6, GOLD);
-    R(b.x + b.w - 8, b.y - b.h + 3, 2, b.h - 6, GOLD);
+    R(b.x + 8, b.y - b.h + 3, 3, b.h - 6, GOLD);
+    R(b.x + b.w - 11, b.y - b.h + 3, 3, b.h - 6, GOLD);
     return;
   }
   const top = b.y - b.h;
   R(b.x, top, b.w, b.h, p.color);
   R(b.x, top, Math.max(2, b.w * 0.22), b.h, p.dark); // shade down one side
   R(b.x + b.w - 3, top, 2, b.h, p.light);
-  R(b.x + 3, top + 8, b.w - 6, 2, GOLD); // gold bands
-  R(b.x + 3, b.y - 12, b.w - 6, 2, GOLD);
-  if (b.band) R(b.x + 3, top + b.h * 0.38, b.w - 6, b.h * 0.14, p.light); // a label
+  R(b.x + 3, top + 10, b.w - 6, 3, GOLD); // gold bands, a pair at the top and one at the foot
+  R(b.x + 3, top + 16, b.w - 6, 2, GOLD);
+  R(b.x + 3, b.y - 15, b.w - 6, 3, GOLD);
+  if (b.band) R(b.x + 4, top + b.h * 0.36, b.w - 8, b.h * 0.16, p.light); // a label
 }
 
 // ---------- The game's logo ----------
@@ -1100,13 +1120,13 @@ function drawOver() {
   ctx.globalAlpha = 1;
 }
 
-function overlay(title, sub, extra) {
+function overlay(title, sub, extra, withButtons) {
   fillScreen("rgba(26, 18, 12, 0.45)");
   const widths = [["bold 34px Georgia, serif", title], ["18px Georgia, serif", sub], ["15px Georgia, serif", extra || ""]].map(
     ([font, t]) => ((ctx.font = font), ctx.measureText(t).width)
   );
-  const pw = Math.max(...widths) + 56,
-    ph = (extra ? 112 : 88) + 50; // + room for the logo
+  const pw = Math.max(Math.max(...widths) + 56, withButtons ? 316 : 0),
+    ph = (extra ? 112 : 88) + 50 + (withButtons ? 66 : 0); // + room for the logo (and buttons)
   ctx.fillStyle = "rgba(26, 18, 12, 0.92)";
   roundRect(W / 2 - pw / 2, H / 2 - 104, pw, ph, 12);
   ctx.strokeStyle = GOLD;
@@ -1116,6 +1136,7 @@ function overlay(title, sub, extra) {
   text(title, W / 2, H / 2 - 14, "bold 34px Georgia, serif", PAPER);
   text(sub, W / 2, H / 2 + 18, "18px Georgia, serif", GOLD);
   if (extra) text(extra, W / 2, H / 2 + 44, "15px Georgia, serif", PAPER);
+  if (withButtons) drawButtons();
 }
 
 function draw() {
@@ -1148,7 +1169,7 @@ function drawScreen(st) {
   ctx.globalAlpha = 1;
 
   if (st === "paused" && state !== "settings")
-    overlay("Shh… paused", touchOnly ? "Tap to keep shelving" : "Press P to keep shelving");
+    overlay("Shh… paused", touchOnly ? "Tap to keep shelving" : "Press P to keep shelving", "", true);
   if (st === "over") drawOver();
 }
 
@@ -1264,8 +1285,15 @@ const KEYS = {
 };
 
 function togglePause() {
-  if (state === "playing") state = "paused";
+  if (state === "playing") pause();
   else if (state === "paused") state = "playing";
+}
+function pause() {
+  endGesture();
+  held.left = held.right = held.down = false;
+  moveDir = 0;
+  state = "paused";
+  sel = 0; // (Resume)
 }
 
 document.addEventListener("keydown", (e) => {
@@ -1293,6 +1321,7 @@ function menuKey(e) {
     sel = (sel + step + list.length) % list.length;
     sfx.move();
   } else if (go) press(list[sel]);
+  else if ((e.code === "KeyP" || e.code === "Escape") && state === "paused") togglePause();
   else if (e.code === "Escape" && state === "settings") closeSettings();
   else if (e.code === "Escape" && state !== "ready") openStart();
   else if (e.code === "KeyH" && state === "ready") openHelp();
@@ -1335,10 +1364,9 @@ canvas.addEventListener("pointerdown", (e) => {
     if (i >= 0) {
       sel = i;
       press(list[i]);
-    }
+    } else if (state === "paused") togglePause(); // (paused, a tap off the buttons resumes)
     return;
   }
-  if (state === "paused") return togglePause();
   if (state !== "playing" || gesture) return; // (one finger at a time)
   const [x, y] = toCanvas(e);
   gesture = { id: e.pointerId, x0: x, y0: y, at: performance.now(), ax: x, mode: null };
@@ -1402,5 +1430,5 @@ function endGesture() {
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden && state === "playing") state = "paused";
+  if (document.hidden && state === "playing") pause();
 });
