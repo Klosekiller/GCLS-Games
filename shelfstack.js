@@ -16,12 +16,49 @@ let RES = 1;
 
 // ---------- Tunables (units: px and ms) ----------
 const COLS = 10,
-  ROWS = 20,
-  CELL = 28;
-const BX = 30,
-  BY = 64; // board top-left
+  ROWS = 20;
+// Two layouts for the game (layoutGame picks one):
+//   desktop: the bookcase on the left, and a panel down the right (the logo, Next, Hold and the
+//     scores), past a red column;
+//   full screen (a phone held upright): a header across the top of the screen (beside the
+//     settings gear) with Hold, a sign with the logo and the scores, and Next, and the bookcase
+//     centred under it, as big as it can be: about a block's margin each side of it, and about
+//     four blocks of floor under it. (A shorter screen gets smaller blocks to keep that floor.)
+let SIDE = true, // the desktop layout?
+  CELL = 28,
+  BX = 30,
+  BY = 64; // the board's top left
 const PX = 346,
-  PW = 150; // side panel
+  PW = 150; // the side panel
+const HEAD_H = 88,
+  HEAD_GAP = 20, // from the header to the bookcase's frame
+  FRAME = 12, // the bookcase's frame
+  FLOOR_CELLS = 4, // the floor under the bookcase, in blocks (full screen)
+  SIDE_CELLS = 1; // the margin each side of the bookcase, in blocks, frame and all (full screen)
+let HEAD_Y = 8; // the header's top (full screen)
+function layoutGame() {
+  SIDE = !tallNow;
+  if (SIDE) {
+    CELL = 28;
+    BX = 30;
+    BY = 64;
+    return;
+  }
+  const screenH = H + 2 * TOP, // (the whole screen, in layout px)
+    above = 8 + HEAD_H + HEAD_GAP + FRAME; // the screen's top to the board's
+  CELL = Math.floor(Math.min(W / (COLS + 2 * SIDE_CELLS), (screenH - above - FRAME) / (ROWS + FLOOR_CELLS)));
+  // (any height to spare goes half above the header, half on the floor)
+  const spare = screenH - above - ROWS * CELL - FRAME - FLOOR_CELLS * CELL;
+  HEAD_Y = -TOP + 8 + Math.floor(spare / 2);
+  BX = Math.round((W - COLS * CELL) / 2);
+  BY = HEAD_Y + HEAD_H + HEAD_GAP + FRAME;
+}
+const HOLD_X = 56,
+  HOLD_W = 80,
+  SIGN_X = 144,
+  SIGN_W = 228,
+  NEXT_X = 380,
+  NEXT_W = 132;
 const DAS = 170; // delay before a held left/right starts repeating
 const ARR = 50; // time between those repeats
 const SOFT_DROP_MS = 35;
@@ -404,11 +441,14 @@ function drawBook(x, y, size, p, v) {
 
 function drawRoom() {
   R(0, -TOP, W, H + 2 * TOP, "#8b919a");
-  // red column between the bookcase and the panel
-  R(326, -TOP, 14, H + TOP - 8, "#c62a2f");
-  R(336, -TOP, 4, H + TOP - 8, "#a31f24");
-  // carpet
-  R(0, H - 8, W, 8 + TOP, "#c3b493");
+  if (SIDE) {
+    // red column between the bookcase and the panel
+    R(326, -TOP, 14, H + TOP - 8, "#c62a2f");
+    R(336, -TOP, 4, H + TOP - 8, "#a31f24");
+  }
+  // carpet (in full screen, the floor the bookcase stands on)
+  const floor = SIDE ? H - 8 : BY + ROWS * CELL + FRAME - 6;
+  R(0, floor, W, H + TOP - floor, "#c3b493");
 }
 // Cover the whole screen (in full screen, that reaches past the layout, above and below).
 function fillScreen(color) {
@@ -475,37 +515,36 @@ function drawMini(type, cx, cy, size) {
   }
 }
 
-function panelBox(y, h, title) {
-  R(PX, y, PW, h, NAVY);
+// A navy box with a maple edge, and its title (if any) in its top left.
+function panelBox(x, y, w, h, title) {
+  R(x, y, w, h, NAVY);
   ctx.strokeStyle = MAPLE;
   ctx.lineWidth = 2;
-  ctx.strokeRect(PX + 1, y + 1, PW - 2, h - 2);
-  text(title, PX + 12, y + 20, "bold 12px system-ui, sans-serif", GOLD, "left");
+  ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+  if (title) text(title, x + 10, y + 18, "bold 11px system-ui, sans-serif", GOLD, "left");
 }
 
-function drawPanel() {
-  // the game's logo, on a navy sign
+// Desktop: the panel down the right, under the logo's sign: Next (just the one coming), Hold,
+// then the scores.
+function drawSidePanel() {
   R(PX, BY - 12, PW, 52, NAVY);
   ctx.strokeStyle = MAPLE;
   ctx.lineWidth = 2;
   ctx.strokeRect(PX + 1, BY - 11, PW - 2, 50);
-  drawGameLogo(PX + 22, BY - 6, 12, 20);
+  drawLogoWords(PX + PW / 2, BY + 14, 21, 9);
 
-  panelBox(BY + 52, 150, "NEXT");
-  for (let i = 0; i < 3 && i < queue.length; i++) {
-    if (state === "ready") break;
-    drawMini(queue[i], PX + PW / 2, BY + 52 + 52 + i * 40, i === 0 ? 16 : 13);
-  }
+  panelBox(PX, BY + 52, PW, 82, "NEXT");
+  if (queue.length && state !== "ready") drawMini(queue[0], PX + PW / 2, BY + 52 + 50, 16);
 
-  panelBox(BY + 214, 82, touchOnly ? "HOLD" : "HOLD  (C)");
+  panelBox(PX, BY + 146, PW, 82, touchOnly ? "HOLD" : "HOLD  (C)");
   if (holdType && state !== "ready") {
     ctx.globalAlpha = holdUsed ? 0.35 : 1;
-    drawMini(holdType, PX + PW / 2, BY + 214 + 50, 16);
+    drawMini(holdType, PX + PW / 2, BY + 146 + 50, 16);
     ctx.globalAlpha = 1;
   }
 
-  const sy = BY + 308;
-  panelBox(sy, ROWS * CELL - 308, "");
+  const sy = BY + 240;
+  panelBox(PX, sy, PW, ROWS * CELL - 240, "");
   const rows = [
     ["SCORE", score ?? 0],
     ["SHELVES", lines ?? 0],
@@ -513,10 +552,49 @@ function drawPanel() {
     ["BEST", Math.max(best, score ?? 0)],
   ];
   rows.forEach(([label, value], i) => {
-    const y = sy + 26 + i * 62;
+    const y = sy + 34 + i * 76;
     text(label, PX + 14, y, "bold 12px system-ui, sans-serif", GOLD, "left");
     text(String(value), PX + 14, y + 28, "bold 24px Georgia, serif", PAPER, "left");
   });
+}
+
+// Full screen: the header. Hold on the left, the logo and the scores in the middle, Next on the
+// right.
+function drawPanel() {
+  if (SIDE) return drawSidePanel();
+  const playing = state !== "ready";
+
+  panelBox(HOLD_X, HEAD_Y, HOLD_W, HEAD_H, touchOnly ? "HOLD" : "HOLD (C)");
+  if (holdType && playing) {
+    ctx.globalAlpha = holdUsed ? 0.35 : 1;
+    drawMini(holdType, HOLD_X + HOLD_W / 2, HEAD_Y + 54, 13);
+    ctx.globalAlpha = 1;
+  }
+
+  // the sign: the logo, and under it a row of scores
+  panelBox(SIGN_X, HEAD_Y, SIGN_W, HEAD_H, "");
+  drawLogoWords(SIGN_X + SIGN_W / 2, HEAD_Y + 25, 17, 7);
+  const stats = [
+    ["SCORE", score ?? 0],
+    ["SHELVES", lines ?? 0],
+    ["LEVEL", level ?? 1],
+    ["BEST", Math.max(best, score ?? 0)],
+  ];
+  const colW = (SIGN_W - 8) / stats.length;
+  stats.forEach(([label, value], i) => {
+    const cx = SIGN_X + 4 + colW * (i + 0.5);
+    text(label, cx, HEAD_Y + 63, "bold 10px system-ui, sans-serif", GOLD);
+    // (a long number shrinks to fit its column)
+    const str = Number(value).toLocaleString();
+    let size = 15;
+    ctx.font = `bold ${size}px Georgia, serif`;
+    while (size > 10 && ctx.measureText(str).width > colW - 6) ctx.font = `bold ${--size}px Georgia, serif`;
+    text(str, cx, HEAD_Y + 81, ctx.font, PAPER);
+  });
+
+  // Next: just the coming bundle
+  panelBox(NEXT_X, HEAD_Y, NEXT_W, HEAD_H, "NEXT");
+  if (playing && queue.length) drawMini(queue[0], NEXT_X + NEXT_W / 2, HEAD_Y + 54, 14);
 }
 
 // ---------- Start page, How to play, and buttons ----------
@@ -665,7 +743,7 @@ const SET_Y = H / 2 - 150; // the Settings card's top
 // Esc) goes back.
 function settingsBtn() {
   const st = state === "settings" ? settingsFrom : state;
-  return st === "ready" ? { x: GEAR_X, y: -TOP + CASE_SIDE + 8, w: 40, h: 40 } : { x: 8, y: 8, w: 40, h: 40 };
+  return st === "ready" ? { x: GEAR_X, y: -TOP + CASE_SIDE + 8, w: 40, h: 40 } : { x: 8, y: SIDE ? 8 : HEAD_Y, w: 40, h: 40 };
 }
 function settingsShown() {
   return state !== "over" && state !== "settings";
@@ -906,57 +984,11 @@ function drawShelfBook(b) {
 }
 
 // ---------- The game's logo ----------
-// "shelf" over "stack" (Outfit, heavy), a maple shelf line between them, and beside them an S of
-// four squares, each square two upright books as on the game's shelves (design board: "Shelf
-// Stack Logo", 5b, take A). The font comes in through game.html (data-font).
+// "shelf" over "stack" (Outfit, heavy), "stack" set in a little, with a maple shelf line between
+// them. The same logo heads the start page and the sign over the game's side panel. The font
+// comes in through game.html (data-font).
 const LOGO_FONT = "Outfit, 'Trebuchet MS', system-ui, sans-serif";
-const MARK = [
-  // column, row and colors of each square of the S
-  { c: 1, r: 0, p: PIECES.O },
-  { c: 2, r: 0, p: PIECES.Z },
-  { c: 0, r: 1, p: PIECES.I },
-  { c: 1, r: 1, p: PIECES.S },
-];
-// The S mark, its top left at (x, y): squares `cell` wide with `gap` between (3 × 2 of them).
-function drawBookMark(x, y, cell, gap) {
-  for (const m of MARK) {
-    const cx = x + m.c * (cell + gap),
-      cy = y + m.r * (cell + gap),
-      part = (l, t, w, h, color) => R(cx + (cell * l) / 100, cy + (cell * t) / 100, (cell * w) / 100, (cell * h) / 100, color);
-    part(0, 4, 48, 96, m.p.color); // the left book…
-    part(0, 4, 13, 96, m.p.dark);
-    part(16, 15, 26, 7, GOLD);
-    part(16, 82, 26, 7, GOLD);
-    part(52, 18, 48, 82, m.p.light); // …and a shorter, lighter one beside it
-    part(58, 28, 36, 7, GOLD);
-    part(58, 82, 36, 7, GOLD);
-  }
-}
-// The whole logo, its top left at (x, y): the mark's squares `cell` wide, the words `size` px.
-// Returns how wide it came out.
-function drawGameLogo(x, y, cell, size) {
-  const gap = Math.max(2, Math.round(cell / 9)),
-    markW = cell * 3 + gap * 2,
-    markH = cell * 2 + gap;
-  ctx.font = `800 ${size}px ${LOGO_FONT}`;
-  const wordW = Math.max(ctx.measureText("shelf").width, ctx.measureText("stack").width);
-  // the words: "shelf", the shelf line, "stack" (each word about 0.72 of size tall)
-  const tx = x + markW + Math.round(cell * 0.55),
-    line1 = y + size * 0.74,
-    bar = line1 + size * 0.16,
-    barH = Math.max(2, Math.round(size / 9)),
-    line2 = bar + barH + size * 0.86;
-  drawBookMark(x, line2 - markH, cell, gap); // (standing on the same line as "stack")
-  ctx.textAlign = "left";
-  ctx.fillStyle = PAPER;
-  ctx.fillText("shelf", tx, line1);
-  ctx.fillStyle = MAPLE;
-  roundRect(tx, bar, wordW, barH, barH / 2);
-  ctx.fillStyle = GOLD;
-  ctx.fillText("stack", tx, line2);
-  return tx + wordW - x;
-}
-// The start page's logo: just its words (no S mark), `size` px, with "stack" set in by `indent`
+// The logo: `size` px, with "stack" set in by `indent`
 // (a small step, as Dewey Dash does with "Dash") and the shelf line running the width of both.
 // Its ink is centred on (cx, cy). (Design board: "Shelf Stack Logo", Start page, Words 2.)
 function drawLogoWords(cx, cy, size, indent) {
@@ -1189,6 +1221,7 @@ function applyLayout() {
   canvas.height = H + 2 * TOP;
   RES = 1;
   layoutStart();
+  layoutGame();
   fitCanvas();
   fitRes();
 }
