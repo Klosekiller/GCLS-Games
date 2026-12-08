@@ -110,7 +110,7 @@ let clearing = false,
   clearTimer = 0;
 let particles = [],
   popups = [];
-let state = "ready"; // ready (the start page) | help | playing | paused | over | settings
+let state = "ready"; // ready (the start page) | help | countdown | playing | paused | over | settings
 let settingsFrom = "ready"; // the screen Settings was opened over (and goes back to)
 let best = Number(safeGet("shelf-best")) || 0;
 let newBest = false; // did the last game beat the best score?
@@ -144,10 +144,83 @@ function startGame() {
   clearingRows = [];
   held.left = held.right = held.down = false;
   moveDir = 0;
-  state = "playing";
+  // the screen it started from fades away over the game's (see drawFade), then a countdown
+  fadeFrom(FADE_MS);
+  state = "countdown";
+  countAt = time + FADE_MS * 0.6;
+  countShown = -1;
   canvas.style.cursor = "";
-  spawnNext();
-  sfx.start();
+  spawnNext(); // (the first bundle waits at the top through the countdown)
+}
+
+// ---------- Into the game: a fade, then 3, 2, 1, Go! ----------
+const FADE_MS = 450,
+  COUNT_MS = 650, // each number of the countdown
+  GO_MS = 600; // "Go!", once play has begun
+let fade = null, // { img (the screen as it was), at, ms }
+  countAt = 0, // when the countdown's 3 shows
+  countShown = -1, // which of its numbers has shown (and ticked)
+  goAt = -Infinity; // when play began
+// Fade from what's on the screen now: a copy of the canvas, drawn over each frame, fading out.
+function fadeFrom(ms) {
+  const img = document.createElement("canvas");
+  img.width = canvas.width;
+  img.height = canvas.height;
+  img.getContext("2d").drawImage(canvas, 0, 0);
+  fade = { img, at: time, ms };
+}
+function drawFade() {
+  if (!fade) return;
+  const t = (time - fade.at) / fade.ms;
+  if (t >= 1 || fade.img.width !== canvas.width || fade.img.height !== canvas.height) return (fade = null);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1 - t * t * (3 - 2 * t); // (eased)
+  ctx.drawImage(fade.img, 0, 0);
+  ctx.restore();
+}
+function updateCountdown() {
+  const n = Math.floor((time - countAt) / COUNT_MS); // 0, 1, 2: showing 3, 2, 1
+  if (n >= 3) {
+    state = "playing";
+    goAt = time;
+    sfx.start();
+    return;
+  }
+  if (n >= 0 && n !== countShown) {
+    countShown = n;
+    sfx.tick();
+  }
+}
+// The countdown's number (or "Go!"), big over the middle of the bookcase: each one pops in and
+// settles, then fades as the next comes.
+function drawCountdown() {
+  let label, t;
+  if (state === "countdown") {
+    const into = time - countAt;
+    if (into < 0) return;
+    label = String(3 - Math.floor(into / COUNT_MS));
+    t = (into % COUNT_MS) / COUNT_MS;
+  } else if (time - goAt < GO_MS) {
+    label = "Go!";
+    t = (time - goAt) / GO_MS;
+  } else return;
+  const cx = BX + (COLS * CELL) / 2,
+    cy = BY + (ROWS * CELL) / 2,
+    pop = 1 + 0.35 * Math.max(0, 1 - t * 4), // (big, then settling)
+    size = Math.round(Math.min(COLS * CELL * 0.42, 130) * pop);
+  ctx.save();
+  ctx.globalAlpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `bold ${size}px Georgia, serif`;
+  ctx.lineJoin = "round";
+  ctx.lineWidth = Math.max(4, size / 10);
+  ctx.strokeStyle = "rgba(26, 18, 12, 0.85)";
+  ctx.strokeText(label, cx, cy);
+  ctx.fillStyle = label === "Go!" ? GOLD : PAPER;
+  ctx.fillText(label, cx, cy);
+  ctx.restore();
 }
 
 // ---------- Pieces ----------
@@ -338,6 +411,7 @@ function gameOver() {
 function update(dt) {
   time += dt;
   updateParticles(dt);
+  if (state === "countdown") updateCountdown();
   if (state !== "playing") return;
 
   if (clearing) {
@@ -420,6 +494,7 @@ function updateParticles(dt) {
 setupSound("shelf");
 
 const sfx = {
+  tick: () => tone(880, 880, 0.07, "sine", 0.1), // (the countdown)
   move: () => tone(520, 520, 0.03, "square", 0.04),
   rotate: () => tone(660, 880, 0.05, "triangle", 0.08),
   lock: () => tone(160, 90, 0.08, "triangle", 0.14),
@@ -703,7 +778,7 @@ function buttons(st = state) {
       { x: W / 2 - 120, y: SET_Y + 88, w: 240, h: 50, label: "Sound", toggle: () => !muted, act: toggleMute },
       // From a paused game, Quit game takes Reset progress's place (resetting then would wipe the
       // best score the game may be about to beat).
-      settingsFrom === "paused"
+      settingsFrom === "paused" || settingsFrom === "countdown"
         ? { x: W / 2 - 130, y: SET_Y + 152, w: 260, h: 44, label: "Quit game", act: quitGame }
         : { x: W / 2 - 130, y: SET_Y + 152, w: 260, h: 44, label: "Reset progress", reset: true, act: pressReset },
       { x: W / 2 - 80, y: SET_Y + 214, w: 160, h: 46, label: "Done", act: closeSettings, primary: true },
@@ -721,17 +796,22 @@ function buttons(st = state) {
     ];
   if (st === "paused")
     return [
-      { x: W / 2 - 140, y: H / 2 + 44, w: 134, h: 44, label: "Resume", act: togglePause, primary: true },
-      { x: W / 2 + 6, y: H / 2 + 44, w: 134, h: 44, label: "Quit", act: quitGame },
+      // two books lying on the pause bookcase's shelves (see drawPaused)
+      { x: W / 2 - 104, y: PAUSE_SHELVES[1] - 58, w: 208, h: 56, label: "Resume", act: togglePause, book: PIECES.O, bands: "#8a6510" },
+      { x: W / 2 - 84, y: PAUSE_SHELVES[2] - 48, w: 168, h: 46, label: "Quit", act: quitGame, book: PIECES.Z, bands: GOLD },
     ];
   if (st === "over")
     return [
-      { x: W / 2 - 140, y: H / 2 + 56, w: 134, h: 44, label: "Play again", act: startGame, primary: true },
-      { x: W / 2 + 6, y: H / 2 + 56, w: 134, h: 44, label: "Menu", act: openStart },
+      // two books lying on the game-over bookcase's shelves (see drawOver)
+      { x: W / 2 - 112, y: OVER_SHELVES[2] - 58, w: 224, h: 56, label: "Play again", act: startGame, book: PIECES.O, bands: "#8a6510" },
+      { x: W / 2 - 84, y: OVER_SHELVES[3] - 48, w: 168, h: 46, label: "Menu", act: openStart, book: PIECES.I, bands: GOLD },
     ];
   return null;
 }
+// Back to the start page (quitting, Menu after a game, or Back from How to play): the screen it
+// left fades away over it, as going into a game does (see fadeFrom).
 function openStart() {
+  fadeFrom(FADE_MS);
   state = "ready";
   sel = 0;
 }
@@ -853,6 +933,10 @@ function openSettings() {
 }
 function closeSettings() {
   state = settingsFrom;
+  if (state === "countdown") {
+    countAt = time + 200; // (back from Settings: count down from the top again)
+    countShown = -1;
+  }
   sel = settingsFrom === "help" ? 1 : 0;
 }
 function drawSettingsButton() {
@@ -1224,52 +1308,114 @@ function helpIcon(i, x, y) {
 }
 
 // Game over: the score, and Play again / Menu.
+// The game-over screen: a little bookcase like the pause screen's. On its top shelf the logo and
+// "Shelves full!"; on the next, the game's score and shelves on two framed cards; Play again and
+// Menu lie on the two under that; the plinth has the best score.
+const OVER_W = 320,
+  OVER_TOP = H / 2 - 212, // the frame's top
+  OVER_SHELVES = [OVER_TOP + 128, OVER_TOP + 226, OVER_TOP + 310, OVER_TOP + 386]; // (the last: the floor)
 function drawOver() {
-  fillScreen("rgba(26, 18, 12, 0.5)");
-  const pw = 320,
-    ph = 236,
-    px = W / 2 - pw / 2,
-    py = H / 2 - 128;
-  ctx.fillStyle = "rgba(26, 18, 12, 0.94)";
-  roundRect(px, py, pw, ph, 12);
-  ctx.strokeStyle = GOLD;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  drawLogo(W / 2, py + 12, 30);
-  text("Shelves full!", W / 2, py + 86, "bold 32px Georgia, serif", PAPER);
-  text(`Score: ${score.toLocaleString()} · Shelves: ${lines}`, W / 2, py + 116, "17px Georgia, serif", PAPER);
-  if (newBest) text("New best score!", W / 2, py + 142, "bold 16px Georgia, serif", GOLD);
-  else text(`Best: ${best.toLocaleString()}`, W / 2, py + 142, "15px Georgia, serif", GOLD);
+  fillScreen("rgba(26, 18, 12, 0.6)");
+  const base = drawLittleCase(OVER_W, OVER_TOP, OVER_SHELVES);
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+  ctx.shadowOffsetY = 3;
+  ctx.shadowBlur = 4;
+  drawLogoWords(W / 2, OVER_TOP + 14 + 42, 32, 13);
+  ctx.restore();
+  text("Shelves full!", W / 2, OVER_SHELVES[0] - 12, "italic bold 18px Georgia, serif", GOLD);
+  // the score and the shelves cleared, each on a little framed card standing on its shelf
+  [["SCORE", score], ["SHELVES", lines]].forEach(([label, value], i) => {
+    const cw = 118,
+      ch = 68,
+      cx = W / 2 + (i ? 8 : -8 - cw),
+      cy = OVER_SHELVES[1] - ch;
+    R(cx + 3, cy + 3, cw, ch - 3, "rgba(0, 0, 0, 0.4)");
+    R(cx, cy, cw, ch, "#8a6238");
+    R(cx + 5, cy + 5, cw - 10, ch - 10, PAPER);
+    text(label, cx + cw / 2, cy + 25, "bold 11px system-ui, sans-serif", "#8a6238");
+    const str = Number(value).toLocaleString();
+    let size = 22;
+    ctx.font = `bold ${size}px Georgia, serif`;
+    while (size > 12 && ctx.measureText(str).width > cw - 20) ctx.font = `bold ${--size}px Georgia, serif`;
+    text(str, cx + cw / 2, cy + 51, ctx.font, "#2a1c10");
+  });
   // (the buttons fade in once they work: see press)
   ctx.globalAlpha = Math.min(1, Math.max(0.35, (time - overAt) / OVER_WAIT));
   drawButtons("over");
   ctx.globalAlpha = 1;
+  // lettered on the plinth: the best score
+  ctx.textBaseline = "middle";
+  text(newBest ? "New best score!" : `Best score: ${best.toLocaleString()}`, W / 2, OVER_SHELVES[3] + base / 2 + 1, "bold 14px Georgia, serif", newBest ? "#8a2a1c" : "#5e3f24");
+  ctx.textBaseline = "alphabetic";
 }
 
-function overlay(title, sub, extra, withButtons) {
-  fillScreen("rgba(26, 18, 12, 0.45)");
-  const widths = [["bold 34px Georgia, serif", title], ["18px Georgia, serif", sub], ["15px Georgia, serif", extra || ""]].map(
-    ([font, t]) => ((ctx.font = font), ctx.measureText(t).width)
-  );
-  const pw = Math.max(Math.max(...widths) + 56, withButtons ? 316 : 0),
-    ph = (extra ? 112 : 88) + 50 + (withButtons ? 66 : 0); // + room for the logo (and buttons)
-  ctx.fillStyle = "rgba(26, 18, 12, 0.92)";
-  roundRect(W / 2 - pw / 2, H / 2 - 104, pw, ph, 12);
-  ctx.strokeStyle = GOLD;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  drawLogo(W / 2, H / 2 - 96, 30);
-  text(title, W / 2, H / 2 - 14, "bold 34px Georgia, serif", PAPER);
-  text(sub, W / 2, H / 2 + 18, "18px Georgia, serif", GOLD);
-  if (extra) text(extra, W / 2, H / 2 + 44, "15px Georgia, serif", PAPER);
-  if (withButtons) drawButtons();
+// A little bookcase in the middle of the screen (the pause and game-over screens), `w` wide, its
+// frame's top at `top`, with shelves whose tops are `shelves` (the last: its floor). Returns how
+// tall its plinth is.
+function drawLittleCase(w, top, shelves) {
+  const x = W / 2 - w / 2,
+    side = 14,
+    base = 30,
+    floor = shelves[shelves.length - 1],
+    bottom = floor + base;
+  // maple frame, dark back with faint planks
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  roundRect(x + 4, top + 8, w, bottom - top, 6);
+  R(x, top, w, bottom - top, "#cda46c");
+  R(x, top, w, 4, "#e0b97f");
+  R(x + side, top + side, w - 2 * side, floor - top - side, "#3a2e25");
+  for (let px = x + side + 60; px < x + w - side; px += 60) R(px, top + side, 2, floor - top - side, "rgba(0, 0, 0, 0.18)");
+  R(x + side, top + side, w - 2 * side, 3, "rgba(0, 0, 0, 0.35)");
+  // the shelves, each with its shadow on the back below it
+  for (const y of shelves.slice(0, -1)) {
+    const sh = ctx.createLinearGradient(0, y + BOARD, 0, y + BOARD + 12);
+    sh.addColorStop(0, "rgba(0, 0, 0, 0.4)");
+    sh.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = sh;
+    ctx.fillRect(x + side, y + BOARD, w - 2 * side, 12);
+    R(x + side, y, w - 2 * side, BOARD, "#cda46c");
+    R(x + side, y, w - 2 * side, 3, "#e0b97f");
+    R(x + side, y + BOARD - 2, w - 2 * side, 2, "#a67f4d");
+  }
+  // the plinth
+  R(x, floor, w, 3, "#e0b97f");
+  R(x, bottom - 4, w, 4, "#a67f4d");
+  return base;
+}
+
+// The pause screen: a little bookcase, like the start page's. On its top shelf the logo and
+// "Shh… paused"; Resume and Quit lie on the two shelves under it; the plinth says how to go on.
+const PAUSE_W = 300,
+  PAUSE_TOP = H / 2 - 176, // the frame's top
+  PAUSE_SHELVES = [PAUSE_TOP + 132, PAUSE_TOP + 222, PAUSE_TOP + 302]; // the shelves' tops (the last: the floor)
+function drawPaused() {
+  fillScreen("rgba(26, 18, 12, 0.6)");
+  const top = PAUSE_TOP,
+    side = 14,
+    base = drawLittleCase(PAUSE_W, PAUSE_TOP, PAUSE_SHELVES);
+  // the top shelf: the logo (with a little shadow on the back), and "Shh… paused" under it
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+  ctx.shadowOffsetY = 3;
+  ctx.shadowBlur = 4;
+  drawLogoWords(W / 2, top + side + 44, 34, 14);
+  ctx.restore();
+  text("Shh… paused", W / 2, PAUSE_SHELVES[0] - 12, "italic bold 17px Georgia, serif", GOLD);
+  drawButtons("paused");
+  // lettered on the plinth
+  ctx.textBaseline = "middle";
+  text(touchOnly ? "Tap anywhere to keep shelving" : "P or Esc to keep shelving", W / 2, PAUSE_SHELVES[2] + base / 2 + 1, "bold 13px Georgia, serif", "#5e3f24");
+  ctx.textBaseline = "alphabetic";
 }
 
 function draw() {
   ctx.setTransform(RES, 0, 0, RES, 0, TOP * RES); // (layout px, with y 0 at the layout's top)
   const st = state === "settings" ? settingsFrom : state;
   drawScreen(st);
+  if (st === "countdown" || st === "playing") drawCountdown();
   if (st !== "over") drawSettingsButton();
+  drawFade();
   if (state === "settings") drawSettings();
 }
 // A screen (st: which), without the settings gear or panel.
@@ -1295,7 +1441,7 @@ function drawScreen(st) {
   ctx.globalAlpha = 1;
 
   if (st === "paused" && state !== "settings")
-    overlay("Shh… paused", touchOnly ? "Tap to keep shelving" : "Press P to keep shelving", "", true);
+    drawPaused();
   if (st === "over") drawOver();
 }
 
