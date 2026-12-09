@@ -6,6 +6,9 @@ const ctx = canvas.getContext("2d");
 // game's template), with Georgia as the stand-in until it arrives, or if it can't.
 let W = canvas.width, // these change with the layout (see Layout below)
   H = canvas.height;
+// The opening card's logo is 80 of the game's own pixels tall, so it grows with the game
+// (see playStudioCard in common.js).
+studioCard.gameWidth = () => W;
 
 // ---------- Tunables (units: px and ms) ----------
 const GRAVITY = 0.0025,
@@ -3202,6 +3205,30 @@ function drawGearButton(b, on) {
     ctx.fillText("Settings", b.x + 38, cy + 5);
   }
 }
+// Settings' All games button: just a house, in the card's ink, like the pause card's gear (the
+// whole square is still the button).
+function drawHouseButton(b, on) {
+  drawHouse(b.x + b.w / 2, b.y + b.h / 2, b.h * 0.36, on ? CARD_RED : INK);
+  if (on) focusRing(b.x, b.y, b.w, b.h, 8, ringInk(), 2);
+}
+// A house, centred on (x, y), about 2r across: a roof over a box, with a real door cut out
+// (whatever's behind shows through).
+function drawHouse(x, y, r, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(-r * 1.1, -r * 0.05);
+  ctx.lineTo(0, -r * 1.05);
+  ctx.lineTo(r * 1.1, -r * 0.05);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.rect(-r * 0.72, -r * 0.15, r * 1.44, r * 1.1);
+  ctx.rect(-r * 0.22, r * 0.35, r * 0.44, r * 0.6); // (the door)
+  ctx.fill("evenodd");
+  ctx.restore();
+}
 // A gear, centred on (x, y): eight teeth round a ring, with a real hole in the middle (whatever's
 // behind shows through).
 function drawGear(x, y, r, color) {
@@ -3249,6 +3276,7 @@ function settingsLayout() {
     rows: SETTING_ROWS.map(([k], i) => ({ k, x: x + w - 28 - tw, y: top + i * rowH - th / 2, w: tw, h: th })),
     reset: { x: x + 28, y: big ? top + n * rowH - th / 2 + 4 : top + (n - 1) * rowH + 22, w: w - 56, h: th },
     back: { x: W / 2 - 70, y: y + h - (big ? 66 : 46), w: 140, h: big ? 46 : 34 },
+    home: { x: x + 14, y: y + 12, w: big ? 40 : 34, h: big ? 40 : 34 }, // (top left, as the pause card's gear)
   };
 }
 function settingsButtons() {
@@ -3257,6 +3285,10 @@ function settingsButtons() {
     ...L.rows.map((r) => ({ id: "set-" + r.k, toggle: r.k, x: r.x, y: r.y, w: r.w, h: r.h })),
     ...(settingsFrom === "paused" ? [] : [{ id: "set-reset", label: "Reset progress", ...L.reset }]),
     { id: "settingsBack", label: "Back", ...L.back },
+    // From the start screen: a house in the card's top left corner (as the pause card's gear), back
+    // to the list of all the games (index.html). Not from a paused run, nor on a one-day test link
+    // (game.html sets TEST_MODE).
+    ...(settingsFrom === "paused" || window.TEST_MODE ? [] : [{ id: "allGames", label: "All games", house: true, ...L.home }]),
   ];
 }
 function drawSettings() {
@@ -3280,6 +3312,7 @@ function drawSettings() {
       ctx.fillText(about, L.x + 28, cy + (big ? 16 : 13));
       drawSwitch(b, settingShown(b.toggle), on);
     } else if (b.id === "set-reset") drawResetButton(b, on);
+    else if (b.house) drawHouseButton(b, on);
     else drawButton(b, on);
   });
   // (from a paused run: where Reset progress went)
@@ -3598,6 +3631,10 @@ function choose(id) {
     if (id === "play-story" && storyLocked()) return tryLockedStory();
     setMode(id.slice(5));
     id = "play";
+  }
+  if (id === "allGames") {
+    location.href = "index.html"; // (back to the list of all the games)
+    return;
   }
   if (id === "settings") {
     settingsFrom = state === "paused" ? "paused" : "ready";

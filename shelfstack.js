@@ -98,9 +98,22 @@ const LINE_SCORES = [0, 100, 300, 500, 800]; // × level
 const OVERDUE_CHANCE = 0.11, // the chance a new bundle brings one (when none is out already)
   OVERDUE_DROPS = 6, // bundles to clear it in
   OVERDUE_BONUS = 300, // × level, for returning it on time
-  OVERDUE_FLAG = 10, // (added to a book's look (1–4) in a falling bundle: that book is the overdue one)
+  OVERDUE_FLAG = 10, // (a falling bundle's special book: its look (1–4) + this × its kind; see SPECIAL)
   HEAVY = { color: "#7d8597", light: "#a9b0bf", dark: "#4a5061" }; // a heavy book's colours
 const CLEAR_NAMES = ["", "Shelved!", "Double shelf!", "Triple shelf!", "Full bookcase!"];
+// Book drops (the return slot): now and then a bundle brings one, with a gold tag that counts down
+// DROP_DROPS bundles. When it reaches 0, every book of its colour linked to it (side by side or one
+// on another, and on through the books linked to those) is returned: they go, and the books above
+// fall into the gaps (and any shelf they fill clears: a chain reaction). Its shelf clearing before
+// then cancels it. (See lockPiece, startReturn and finishReturn.)
+const DROP_CHANCE = 0.033, // the chance a new bundle brings one (when no special is out already)
+  DROP_DROPS = 5, // bundles before it goes off
+  DROP_STEP = 25, // × level: the first book returned is worth this, the second twice it, and so on
+  RETURN_MS = 750; // the linked books flashing gold before they go
+// The kinds of special book (a falling bundle's special book is its look + OVERDUE_FLAG × its kind).
+const SPECIAL = { overdue: 1, drop: 2 };
+const specialKind = (v) => Math.floor(v / OVERDUE_FLAG),
+  bookLook = (v) => v % OVERDUE_FLAG;
 
 // ---------- Palette: the arcade look ----------
 // (Design board: "Shelf Stack Logo", page "Arcade game".) A dark navy room with a faint grid,
@@ -141,6 +154,14 @@ const TYPES = Object.keys(PIECES);
 
 // ---------- State ----------
 let board, piece, queue, holdType, holdUsed;
+// The next bundle's special book, decided when it comes up on the cart (so the cart can show it):
+// { i: which of its books (counting them row by row, as they're laid out), kind }, or null for none.
+let nextSpecial = null;
+// A book drop whose count has run out, waiting for shelves cleared on the same drop to go first
+// (its book: the cell itself, so it's still found once the shelves have moved)
+let pendingReturn = null;
+// The books being returned, while they flash (a Set of cells; null when there's no return on)
+let returning = null;
 let score, lines, level;
 let dropTimer, lockTimer, lockResets;
 let softDropping = false; // was the soft drop on last frame? (see update: it starts with a step)
@@ -178,6 +199,7 @@ queue = [];
 function startGame() {
   board = newBoard();
   queue = [];
+  nextSpecial = null;
   holdType = null;
   holdUsed = false;
   score = 0;
@@ -187,6 +209,8 @@ function startGame() {
   popups = [];
   clearing = false;
   clearingRows = [];
+  pendingReturn = null;
+  returning = null;
   held.left = held.right = held.down = false;
   moveDir = 0;
   // from the start page, a swarm of bundles pours down over it and leaves the game behind (see
@@ -298,13 +322,22 @@ function makePiece(type) {
   return { type, m, x: Math.floor((COLS - m.length) / 2), y, lowest: y };
 }
 
-function spawnNext(type = nextType()) {
-  piece = makePiece(type);
-  if (!overdueOut() && Math.random() < OVERDUE_CHANCE) {
-    const cells = [];
-    piece.m.forEach((row, r) => row.forEach((v, c) => v && cells.push([r, c])));
-    const [r, c] = cells[(Math.random() * cells.length) | 0];
-    piece.m[r][c] += OVERDUE_FLAG;
+// The next bundle off the cart (or, given `fromHold`, the one on hold, which never has a special
+// book: see holdPiece). Off the cart it brings the special book the cart showed, and the bundle
+// that comes up on the cart in its place gets its own chance of one.
+function spawnNext(fromHold) {
+  piece = makePiece(fromHold || nextType());
+  if (!fromHold) {
+    if (nextSpecial) {
+      const cells = [];
+      piece.m.forEach((row, r) => row.forEach((v, c) => v && cells.push([r, c])));
+      const [r, c] = cells[nextSpecial.i];
+      piece.m[r][c] += OVERDUE_FLAG * nextSpecial.kind;
+    }
+    // (only one out at a time: none while this one, or one on the shelves, is still counting)
+    const roll = Math.random(),
+      kind = specialOut() ? 0 : roll < OVERDUE_CHANCE ? SPECIAL.overdue : roll < OVERDUE_CHANCE + DROP_CHANCE ? SPECIAL.drop : 0;
+    nextSpecial = kind ? { i: (Math.random() * 4) | 0, kind } : null;
   }
   dropTimer = 0;
   softDropping = held.down; // (still held from the last bundle: no extra step to start this one)
@@ -346,10 +379,33 @@ function shift(dx) {
   return true;
 }
 
-// Is an overdue book out (falling, or on the shelves with its tag still counting)?
-function overdueOut() {
-  if (piece && piece.m.some((row) => row.some((v) => v > OVERDUE_FLAG))) return true;
-  return board.some((row) => row.some((cell) => cell && cell.due));
+// Is a special book out (falling, or on the shelves with its tag still counting)?
+function specialOut() {
+  if (piece && hasSpecial(piece.m)) return true;
+  return !!pendingReturn || board.some((row) => row.some((cell) => cell && (cell.due || cell.drop)));
+}
+// The books linked to a book drop's book (at r, c): it, and every book of its colour beside, above
+// or below it, and on through the ones beside, above or below those. (Heavy books are grey: never.)
+function linkedBooks(r, c) {
+  const t = board[r][c].t,
+    seen = new Set(),
+    todo = [[r, c]];
+  while (todo.length) {
+    const [y, x] = todo.pop(),
+      cell = board[y] && board[y][x];
+    if (!cell || seen.has(cell) || cell.t !== t || cell.heavy) continue;
+    seen.add(cell);
+    todo.push([y - 1, x], [y + 1, x], [y, x - 1], [y, x + 1]);
+  }
+  return seen;
+}
+// Where a cell is on the board ([r, c]), or null if it's gone.
+function findCell(cell) {
+  for (let r = 0; r < ROWS; r++) {
+    const c = board[r].indexOf(cell);
+    if (c >= 0) return [r, c];
+  }
+  return null;
 }
 function rotateMatrix(m, dir) {
   const n = m.length;
@@ -397,8 +453,15 @@ function hardDrop() {
   lockPiece();
 }
 
+// (a bundle with a special book can't go on hold: it has to be played)
+const hasSpecial = (m) => m.some((row) => row.some((v) => v > OVERDUE_FLAG));
 function holdPiece() {
   if (!piece || holdUsed) return;
+  if (hasSpecial(piece.m)) {
+    sfx.noHold();
+    popup("Special books can't be held", BY + Math.max(0, piece.y) * CELL);
+    return;
+  }
   const t = piece.type;
   if (holdType) {
     const swap = holdType;
@@ -413,10 +476,16 @@ function holdPiece() {
 }
 
 function lockPiece() {
-  // the overdue book on the shelves: one bundle closer to late (and late, it turns heavy)
+  // the overdue book on the shelves: one bundle closer to late (and late, it turns heavy); a book
+  // drop: one closer to going off (once this bundle's shelved, so it can still join its chain)
+  let goOff = null;
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++) {
       const cell = board[r][c];
+      if (cell && cell.drop && --cell.drop <= 0) {
+        delete cell.drop;
+        goOff = cell;
+      }
       if (!cell || !cell.due) continue;
       if (--cell.due <= 0) {
         delete cell.due;
@@ -429,37 +498,55 @@ function lockPiece() {
   let above = false;
   forEachCell(piece.m, piece.x, piece.y, (bx, by, v) => {
     if (by < 0) above = true;
-    else if (v > OVERDUE_FLAG) board[by][bx] = { t: piece.type, v: v - OVERDUE_FLAG, due: OVERDUE_DROPS };
-    else board[by][bx] = { t: piece.type, v };
+    else {
+      const kind = specialKind(v),
+        cell = { t: piece.type, v: bookLook(v) };
+      if (kind === SPECIAL.overdue) cell.due = OVERDUE_DROPS;
+      if (kind === SPECIAL.drop) cell.drop = DROP_DROPS;
+      board[by][bx] = cell;
+    }
   });
   piece = null;
   holdUsed = false;
   if (above) return gameOver();
   sfx.lock();
+  pendingReturn = goOff;
 
-  const full = [];
-  for (let r = 0; r < ROWS; r++) if (board[r].every(Boolean)) full.push(r);
-  if (!full.length) return spawnNext();
+  const full = fullShelves();
+  if (full.length) return startClear(full);
+  if (pendingReturn) return startReturn();
+  spawnNext();
+}
+const fullShelves = () => board.map((row, r) => (row.every(Boolean) ? r : -1)).filter((r) => r >= 0);
 
-  // Shelf cleared!
+// Shelves cleared! (chain: they filled up as books fell after a book drop)
+function startClear(full, chain = false) {
   const n = full.length;
-  score += LINE_SCORES[n] * level;
+  score += LINE_SCORES[Math.min(4, n)] * level * Math.max(1, n / 4);
   lines += n;
   clearing = true;
   clearingRows = full;
   clearTimer = CLEAR_MS;
-  sfx.clear(n);
+  sfx.clear(Math.min(4, n));
   for (const r of full)
     for (let c = 0; c < COLS; c++) burst(BX + c * CELL + CELL / 2, BY + r * CELL + CELL / 2, 2, "#ffffff", 6);
   const avgRow = full.reduce((a, b) => a + b, 0) / n;
-  popup(CLEAR_NAMES[n], BY + avgRow * CELL);
-  // an overdue book on a cleared shelf: returned on time
-  for (const r of full)
+  popup((chain ? "Chain! " : "") + CLEAR_NAMES[Math.min(4, n)], BY + avgRow * CELL);
+  for (const r of full) {
+    // an overdue book on a cleared shelf: returned on time
     if (board[r].some((cell) => cell.due)) {
       score += OVERDUE_BONUS * level;
       setTimeout(() => sfx.returned(), 180);
       popup("Returned on time! +" + (OVERDUE_BONUS * level).toLocaleString(), BY + r * CELL + 40);
     }
+    // a book drop's shelf, cleared before it went off: it's cancelled
+    if (board[r].some((cell) => cell.drop || cell === pendingReturn)) {
+      for (const cell of board[r]) delete cell.drop;
+      pendingReturn = null;
+      setTimeout(() => sfx.cancel(), 180);
+      popup("Book drop cancelled", BY + r * CELL + 40);
+    }
+  }
 
   const newLevel = 1 + Math.floor(lines / 10);
   if (newLevel > level) {
@@ -478,6 +565,47 @@ function finishClear() {
   while (board.length < ROWS) board.unshift(Array(COLS).fill(null));
   clearing = false;
   clearingRows = [];
+  if (pendingReturn) return startReturn(); // (a book drop that ran out on the same drop)
+  spawnNext();
+}
+
+// A book drop goes off: its linked books flash gold for a moment (see finishReturn)
+function startReturn() {
+  const at = findCell(pendingReturn);
+  pendingReturn = null;
+  if (!at) return spawnNext();
+  returning = linkedBooks(at[0], at[1]);
+  const n = returning.size;
+  let pts = 0;
+  for (let i = 1; i <= n; i++) pts += DROP_STEP * i * level;
+  score += pts;
+  clearing = true;
+  clearingRows = [];
+  clearTimer = RETURN_MS;
+  sfx.bookDrop(n);
+  popup("Book drop! " + n + " returned +" + pts.toLocaleString(), BY + at[0] * CELL);
+}
+// …then they go, and the books above them fall into the gaps (in each column, everything above
+// its lowest gap drops down to close it up); any shelves that fills clear too.
+function finishReturn() {
+  const gone = returning;
+  returning = null;
+  for (let c = 0; c < COLS; c++) {
+    let low = -1;
+    for (let r = 0; r < ROWS; r++)
+      if (gone.has(board[r][c])) {
+        burst(BX + c * CELL + CELL / 2, BY + r * CELL + CELL / 2, 3, ARC.yellow, 6);
+        board[r][c] = null;
+        low = r;
+      }
+    if (low < 0) continue;
+    const books = [];
+    for (let r = 0; r <= low; r++) if (board[r][c]) books.push(board[r][c]);
+    for (let r = low; r >= 0; r--) board[r][c] = books.pop() || null;
+  }
+  clearing = false;
+  const full = fullShelves();
+  if (full.length) return startClear(full, true);
   spawnNext();
 }
 
@@ -510,7 +638,7 @@ function update(dt) {
 
   if (clearing) {
     clearTimer -= dt;
-    if (clearTimer <= 0) finishClear();
+    if (clearTimer <= 0) returning ? finishReturn() : finishClear();
     return;
   }
   if (!piece) return;
@@ -602,6 +730,9 @@ const sfx = {
   lock: () => tone(160, 90, 0.08, "triangle", 0.14),
   drop: () => tone(300, 80, 0.12, "square", 0.1),
   hold: () => tone(500, 300, 0.1, "sine", 0.1),
+  noHold: () => tone(200, 160, 0.12, "square", 0.06), // (a dull blip: this one can't be held)
+  bookDrop: (n) => { for (let i = 0; i < Math.min(n, 12); i++) tone(240 - i * 9, 110, 0.09, "triangle", 0.12, i * 0.055); }, // (books thudding into the return bin)
+  cancel: () => tone(420, 180, 0.25, "sawtooth", 0.05), // (a book drop cancelled)
   overdue: () => { tone(220, 140, 0.22, "sawtooth", 0.07); tone(150, 90, 0.3, "square", 0.05, 0.12); }, // (a late buzz)
   returned: () => [784, 988, 1319].forEach((f, i) => tone(f, f, 0.12, "triangle", 0.08, i * 0.07)), // (a bright chime)
   clear: (n) => {
@@ -1164,12 +1295,13 @@ function drawPlanks(bx, by, cols, rows, cell) {
   const th = Math.max(4, cell * 0.26); // (11 in the game)
   for (let r = 1; r <= rows; r++) plank(bx, by + r * cell - th * 0.55, cols * cell, th);
 }
-// A book on the shelves: as it is, with its overdue tag, or heavy (grey, with two dark straps
-// round it)
-function drawBoardBook(x, y, cell, size = CELL) {
+// A book on the shelves: as it is, with its special book's marks, or heavy (grey, with two dark
+// straps round it). (marks: false leaves the marks off, for the board, which draws them over its
+// planks: see drawBoard.)
+function drawBoardBook(x, y, cell, size = CELL, marks = true) {
   if (!cell.heavy) {
     drawBook(x, y, size, PIECES[cell.t], cell.v);
-    if (cell.due) drawDueTag(x, y, cell.due, size);
+    if (marks) drawBookMarks(x, y, cell, size);
     return;
   }
   drawBook(x, y, size, HEAVY, cell.v);
@@ -1178,18 +1310,48 @@ function drawBoardBook(x, y, cell, size = CELL) {
     R(x + 2, y + size * sy + 1, size - 4, size * 0.1 - 2, "#2e3240");
   }
 }
-// The overdue tag: a little red label on the book's top corner, with the bundles left to clear it in
-function drawDueTag(x, y, left, size = CELL) {
+// A special book's marks: the overdue book's red tag; the book drop's slot and its gold tag.
+function drawBookMarks(x, y, cell, size = CELL) {
+  if (cell.due) drawDueTag(x, y, cell.due, size);
+  if (cell.drop) {
+    drawSlot(x, y, size);
+    drawDueTag(x, y, cell.drop, size, true);
+  }
+}
+// The same, for a book in a bundle not yet shelved (falling, or on the cart): its kind, with a full count.
+function drawSpecialMarks(x, y, kind, size = CELL) {
+  if (kind === SPECIAL.overdue) drawBookMarks(x, y, { due: OVERDUE_DROPS }, size);
+  if (kind === SPECIAL.drop) drawBookMarks(x, y, { drop: DROP_DROPS }, size);
+}
+// The book drop's mark: a return slot across the middle of the book (a dark slot in a gold frame).
+function drawSlot(x, y, size = CELL) {
+  const w = size * 0.62,
+    h = size * 0.2,
+    sx = x + (size - w) / 2,
+    sy = y + size * 0.52;
+  ctx.fillStyle = ARC.ink;
+  roundRect(sx - 1, sy - 1, w + 2, h + 2, 3);
+  ctx.fillStyle = ARC.yellow;
+  roundRect(sx, sy, w, h, 2);
+  ctx.fillStyle = ARC.ink;
+  roundRect(sx + h * 0.3, sy + h * 0.3, w - h * 0.6, h * 0.4, 1);
+}
+// The countdown tag: a little label on the book's top corner, with the bundles left: red for the
+// overdue book (a punishment coming), gold for the book drop
+function drawDueTag(x, y, left, size = CELL, gold = false) {
   const w = size * 0.46,
     h = size * 0.36,
     tx = x + size - w - 1,
     ty = y + 1;
   ctx.fillStyle = ARC.ink;
   roundRect(tx - 1, ty - 1, w + 2, h + 2, 4);
-  ctx.fillStyle = left <= 2 && Math.floor(time / 250) % 2 ? "#ffffff" : ARC.pink; // (flashing, nearly late)
+  const flash = left <= 2 && Math.floor(time / 250) % 2, // (flashing, nearly out)
+    color = gold ? ARC.yellow : ARC.pink,
+    ink = gold ? ARC.ink : "#ffffff";
+  ctx.fillStyle = flash ? "#ffffff" : color;
   roundRect(tx, ty, w, h, 3);
   ctx.textBaseline = "middle";
-  text(String(left), tx + w / 2, ty + h / 2 + 1, arcFont(Math.round(h * 0.75)), left <= 2 && Math.floor(time / 250) % 2 ? ARC.pink : "#ffffff");
+  text(String(left), tx + w / 2, ty + h / 2 + 1, arcFont(Math.round(h * 0.75)), flash ? color : ink);
   ctx.textBaseline = "alphabetic";
 }
 function drawBoard() {
@@ -1214,9 +1376,38 @@ function drawBoard() {
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++) {
       const cell = board[r][c];
-      if (cell) drawBoardBook(BX + c * CELL, BY + r * CELL, cell);
+      if (cell) drawBoardBook(BX + c * CELL, BY + r * CELL, cell, CELL, false);
     }
   drawPlanks(BX, BY, COLS, ROWS, CELL);
+  // over the planks, so no shelf hides them: a book drop's chain (each book linked to it, outlined
+  // in gold), or the books it's returning (flashing gold); then the special books' marks
+  let chain = returning;
+  if (!chain)
+    for (let r = 0; r < ROWS && !chain; r++) {
+      const c = board[r].findIndex((cell) => cell && cell.drop);
+      if (c >= 0) chain = linkedBooks(r, c);
+    }
+  if (chain) {
+    ctx.save();
+    if (returning) {
+      ctx.globalAlpha = 0.35 + 0.35 * Math.sin(time * 0.04);
+      ctx.fillStyle = ARC.yellow;
+    }
+    ctx.strokeStyle = ARC.yellow;
+    ctx.lineWidth = 2;
+    for (let r = 0; r < ROWS; r++)
+      for (let c = 0; c < COLS; c++)
+        if (chain.has(board[r][c])) {
+          if (returning) ctx.fillRect(BX + c * CELL + 1, BY + r * CELL + 1, CELL - 2, CELL - 2);
+          else ctx.strokeRect(BX + c * CELL + 2, BY + r * CELL + 2, CELL - 4, CELL - 4);
+        }
+    ctx.restore();
+  }
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++) {
+      const cell = board[r][c];
+      if (cell && !cell.heavy) drawBookMarks(BX + c * CELL, BY + r * CELL, cell);
+    }
 
   // flash the shelves being cleared
   if (clearing) {
@@ -1264,8 +1455,8 @@ function drawBoard() {
     ctx.restore();
     forEachCell(piece.m, piece.x, piece.y, (bx, by, v) => {
       if (by < 0) return;
-      drawBook(BX + bx * CELL, BY + by * CELL, CELL, p, v % OVERDUE_FLAG || OVERDUE_FLAG);
-      if (v > OVERDUE_FLAG) drawDueTag(BX + bx * CELL, BY + by * CELL, OVERDUE_DROPS);
+      drawBook(BX + bx * CELL, BY + by * CELL, CELL, p, bookLook(v));
+      drawSpecialMarks(BX + bx * CELL, BY + by * CELL, specialKind(v));
     });
   }
 
@@ -1325,7 +1516,8 @@ function drawSwarm() {
   R(0, top + SWARM.size * 2, W, band - SWARM.size * 4, ARC.back);
   for (const b of swarm.bundles) drawMini(b.type, b.x, top + b.y + b.drift * (e - 0.5), SWARM.size);
 }
-function drawMini(type, cx, cy, size) {
+// (special: { i: which of its books is a special book, counting row by row, kind }; null for none)
+function drawMini(type, cx, cy, size, special = null) {
   const p = PIECES[type];
   const cells = [];
   forEachCell(p.m, 0, 0, (c, r) => cells.push([c, r]));
@@ -1335,9 +1527,12 @@ function drawMini(type, cx, cy, size) {
     maxR = Math.max(...cells.map((a) => a[1]));
   const w = (maxC - minC + 1) * size,
     h = (maxR - minR + 1) * size;
-  for (const [c, r] of cells) {
-    drawBook(cx - w / 2 + (c - minC) * size, cy - h / 2 + (r - minR) * size, size, p, 1 + ((r * 3 + c) % 4));
-  }
+  cells.forEach(([c, r], i) => {
+    const bx = cx - w / 2 + (c - minC) * size,
+      by = cy - h / 2 + (r - minR) * size;
+    drawBook(bx, by, size, p, 1 + ((r * 3 + c) % 4));
+    if (special && i === special.i) drawSpecialMarks(bx, by, special.kind, size);
+  });
 }
 
 // A panel, and its title (if any) in its top left.
@@ -1355,7 +1550,7 @@ function drawSidePanel() {
   drawArcLogo(PX + PW / 2, BY + 14, 22);
 
   panelBox(PX, BY + 52, PW, 82, "NEXT");
-  if (queue.length && state !== "ready") drawMini(queue[0], PX + PW / 2, BY + 52 + 50, 16);
+  if (queue.length && state !== "ready") drawMini(queue[0], PX + PW / 2, BY + 52 + 50, 16, nextSpecial);
 
   panelBox(PX, BY + 146, PW, 82, touchOnly ? "HOLD" : "HOLD (C)");
   if (holdType && state !== "ready") {
@@ -1491,7 +1686,7 @@ function drawCart(next, held) {
   R(inX - 2 * s, top + 6 * s, inW + 4 * s, 1.5 * s, c.shade);
   ink(inX - 2 * s, top, inW + 4 * s, 7.5 * s);
   // the two spots on the top shelf: each a name tag (dark, edged in cyan), and a bundle over it
-  const spot = (cx, label, type, alpha) => {
+  const spot = (cx, label, type, alpha, special = null) => {
     ctx.font = arcFont(16);
     const cw = ctx.measureText(label).width + 28,
       ch = 32,
@@ -1510,11 +1705,11 @@ function drawCart(next, held) {
     if (!type) return;
     const rows = PIECES[type].m.filter((row) => row.some(Boolean)).length;
     ctx.globalAlpha = alpha;
-    drawMini(type, cx, top - (rows * CART_CELL) / 2, CART_CELL);
+    drawMini(type, cx, top - (rows * CART_CELL) / 2, CART_CELL, special);
     ctx.globalAlpha = 1;
   };
   const off = Math.round(inW / 4);
-  spot(W / 2 - off, "NEXT", next, 1);
+  spot(W / 2 - off, "NEXT", next, 1, next ? nextSpecial : null); // (with its special book's tag)
   spot(W / 2 + off, "ON HOLD", held, holdUsed ? 0.4 : 1);
 }
 
@@ -1567,6 +1762,10 @@ function cardButtons(st = state) {
         ? { x: W / 2 - 130, y: SET_Y + 216, w: 260, h: 44, label: "Quit game", act: askQuit }
         : { x: W / 2 - 130, y: SET_Y + 216, w: 260, h: 44, label: "Reset progress", reset: true, act: pressReset },
       { x: W / 2 - 80, y: SET_Y + 278, w: 160, h: 46, label: "Done", act: closeSettings, primary: true },
+      // Out of a game: a house in the card's top left corner, back to all the games (see goHome)
+      ...(settingsFrom === "paused" || settingsFrom === "countdown" || window.TEST_MODE
+        ? []
+        : [{ x: W / 2 - 160 + 14, y: SET_Y + 14, w: 40, h: 40, label: "All games", house: true, act: goHome }]),
     ];
   if (st === "ready")
     return [
@@ -1677,6 +1876,7 @@ function drawButton(b, picked) {
   if (b.chapter !== undefined) return drawChapterItem(b, picked);
   if (b.menu) return drawMenuButton(b, picked);
   if (b.reset) return drawResetButton(b, picked);
+  if (b.house) return drawHouseButton(b, picked);
   if (b.danger) return drawDangerButton(b, picked);
   if (b.book) return drawBookButton(b, picked);
   const lift = picked ? 2 : 0;
@@ -1846,6 +2046,39 @@ function drawSoundButton() {
   ctx.translate(b.x + b.w / 2, cy);
   ctx.scale(k, k);
   drawSpeaker(-2, 0, muted, color);
+  ctx.restore();
+}
+// All games (the house in Settings' top left, out of a game): back to the list of all the games
+// (index.html). Not on a one-day test link (game.html sets TEST_MODE for those).
+function goHome() {
+  location.href = "index.html";
+}
+// Its button: a square like the gear's, with a house (a roof over a box, a door cut out).
+function drawHouseButton(b, picked) {
+  const cx = b.x + b.w / 2,
+    cy = b.y + b.h / 2;
+  ctx.fillStyle = ARC.ink;
+  roundRect(b.x, b.y + 3, b.w, b.h, 8);
+  ctx.fillStyle = ARC.panel;
+  roundRect(b.x, b.y, b.w, b.h, 8);
+  ctx.strokeStyle = ARC.edge;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (picked) pickedRing(b.x - 5, b.y - 5, b.w + 10, b.h + 10, 12);
+  const k = b.h / 40; // (drawn for a 40px button)
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(k, k);
+  ctx.fillStyle = ARC.yellow;
+  ctx.beginPath();
+  ctx.moveTo(-12, -1);
+  ctx.lineTo(0, -12);
+  ctx.lineTo(12, -1);
+  ctx.closePath();
+  ctx.rect(-8, -2, 16, 13);
+  ctx.fill();
+  ctx.fillStyle = ARC.panel;
+  ctx.fillRect(-2.5, 3, 5, 8); // (the door)
   ctx.restore();
 }
 // A speaker centred on (cx, cy): sound waves, or a cross when it's off.
@@ -2297,7 +2530,7 @@ function drawStartPage() {
 // pinned to the top of the screen (see HELP_HEAD): Back on its left, the title, and a menu button
 // on its right that opens a list of the chapters (pressing one scrolls to it; each has its
 // chapter's number badge, in its colour). The chapters, each a heading and a card: The goal,
-// Controls (keys, or taps and swipes on a touch screen), Points, The book cart, Levels, Overdue
+// Controls (keys, or taps and swipes on a touch screen), Points, The book cart, Levels, Special
 // books, and Librarian's tips. At the end Play lies on Back to menu, on a shelf. It scrolls with the mouse
 // wheel, a finger (with a flick), the up and down arrows, Page up / Page down, Space, Home and End;
 // left and right pick a button, Enter presses it, 1 to 7 jump to a chapter. With the menu open,
@@ -2309,7 +2542,7 @@ const HELP_CHAPTERS = [
   { title: "POINTS", p: PIECES.Z },
   { title: "THE BOOK CART", p: PIECES.S },
   { title: "LEVELS", p: PIECES.T },
-  { title: "OVERDUE BOOKS", p: PIECES.J },
+  { title: "SPECIAL BOOKS", p: PIECES.J },
   { title: "LIBRARIAN'S TIPS", p: PIECES.L },
 ];
 const HELP_HEAD = 92, // the bar pinned to the top of the screen (it doesn't scroll)
@@ -2325,7 +2558,7 @@ function toggleHelpMenu() {
 }
 // How much room each chapter takes: its heading, its card and the gap after it.
 function helpBlocks() {
-  return [310, touchOnly ? 292 : 262, 330, 320, 338, 306, 392];
+  return [310, touchOnly ? 292 : 262, 330, 320, 338, 524, 392];
 }
 // Where each chapter's heading is, where the end shelf is, and how long the page is.
 function helpLayout() {
@@ -2693,23 +2926,58 @@ function drawHelp() {
   helpBoard(320, y + 46, 13, HELP_FULL, true);
   arcText("FULL!", 380, y + 140, 18, ARC.pink, "center", 2);
   helpPara("Books piled to the top? Game over.", 310, y + 254, 160, ARC.text, HELP_SMALL, 18);
-  // 6 overdue books: a book with its tag, a shelf it's cleared from in time, and a heavy book
+  // 6 special books: what they are; then each one: the overdue book (a book with its tag, a shelf
+  // it's cleared from in time, and a heavy book), and the book drop (a book with its slot and tag,
+  // a chain of books linked to it, and a shelf that cancels it)
   y = at[5];
   helpHeading(y, 5);
-  arcPanel(40, y + 20, cw, 238);
-  ty = helpPara("Now and then a bundle brings an overdue book, with a red tag on it.", 60, y + 50, 400);
-  const iy = ty + 12,
+  arcPanel(40, y + 20, cw, 456);
+  ty = helpPara("Now and then a bundle brings a special book. It shows on the cart, and can't go on hold.", 60, y + 50, 400);
+  text("OVERDUE BOOK", 60, ty + 16, arcFont(14), ARC.pink, "left");
+  const iy = ty + 34,
     colX = (i) => 40 + (cw / 3) * i + 18,
     colW = cw / 3 - 30;
   drawBoardBook(colX(0) + (colW - 52) / 2, iy, { t: "J", v: 1, due: OVERDUE_DROPS }, 52);
-  helpPara("The tag counts down: one for every bundle you drop.", colX(0), iy + 82, colW, ARC.text, HELP_SMALL, 18);
+  helpPara("Its red tag counts down: one for every bundle you drop.", colX(0), iy + 82, colW, ARC.text, HELP_SMALL, 18);
   const sx = colX(1) + (colW - 3 * 30) / 2;
-  ["O", "J", "L"].forEach((t, i) => drawBoardBook(sx + i * 30, iy + 22, i === 1 ? { t, v: 3, due: 2 } : { t, v: 1 + i }, 30));
-  plank(sx - 6, iy + 49, 102, 7);
+  const shelf = (books) => {
+    books.forEach((b, i) => drawBoardBook(sx + i * 30, b.y, b, 30, false));
+    plank(sx - 6, books[0].y + 27, 102, 7);
+    books.forEach((b, i) => drawBookMarks(sx + i * 30, b.y, b, 30)); // (over the shelf)
+  };
+  shelf(["O", "J", "L"].map((t, i) => (i === 1 ? { t, v: 3, due: 2, y: iy + 22 } : { t, v: 1 + i, y: iy + 22 })));
   arcText("+" + OVERDUE_BONUS, colX(1) + colW / 2, iy + 14, 16, ARC.yellow, "center", 2);
   helpPara("Clear its shelf in time for a bonus: more each level.", colX(1), iy + 82, colW, ARC.text, HELP_SMALL, 18);
   drawBoardBook(colX(2) + (colW - 52) / 2, iy, { t: "J", v: 2, heavy: true }, 52);
   helpPara("Too late? It turns heavy, and its shelf takes two clears.", colX(2), iy + 82, colW, ARC.text, HELP_SMALL, 18);
+  text("BOOK DROP", 60, iy + 160, arcFont(14), ARC.yellow, "left");
+  const dy = iy + 178;
+  drawBoardBook(colX(0) + (colW - 52) / 2, dy, { t: "I", v: 1, drop: DROP_DROPS }, 52);
+  helpPara("Its gold tag counts down: one for every bundle you drop.", colX(0), dy + 82, colW, ARC.text, HELP_SMALL, 18);
+  // a chain: the blue books linked to it, outlined in gold (the yellow ones aren't its color)
+  const k = 24,
+    gx = colX(1) + (colW - 3 * k) / 2,
+    grid = ["IIO", "OIO", "OII"];
+  grid.forEach((row, r) =>
+    [...row].forEach((t, c) => {
+      const b = { t, v: 1 + ((r + c) % 4) };
+      if (r === 0 && c === 0) b.drop = 1;
+      drawBoardBook(gx + c * k, dy + r * k, b, k, false);
+      if (t === "I") {
+        ctx.strokeStyle = ARC.yellow;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(gx + c * k + 2, dy + r * k + 2, k - 4, k - 4);
+      }
+    }),
+  );
+  drawBookMarks(gx, dy, { drop: 1 }, k);
+  helpPara("At 0, every book of its color linked to it is returned.", colX(1), dy + 82, colW, ARC.text, HELP_SMALL, 18);
+  const sx2 = colX(2) + (colW - 3 * 30) / 2;
+  ["S", "I", "T"].forEach((t, i) => drawBoardBook(sx2 + i * 30, dy + 22, i === 1 ? { t, v: 2 } : { t, v: 1 + i }, 30, false));
+  plank(sx2 - 6, dy + 49, 102, 7);
+  drawBookMarks(sx2 + 30, dy + 22, { drop: 3 }, 30);
+  arcText("CANCELLED", colX(2) + colW / 2, dy + 14, 13, ARC.pink, "center", 2);
+  helpPara("Clear its shelf before then, and it's cancelled.", colX(2), dy + 82, colW, ARC.text, HELP_SMALL, 18);
   // 7 tips
   y = at[6];
   helpHeading(y, 6);
@@ -2887,9 +3155,21 @@ function drawScreen(st) {
 // and below (tall enough for the full 20 shelves at the phone's block size), which the page fits
 // to the window's height.
 const DESK_TOP = 230; // (520 × 1100 in all)
+// A phone turned on its side keeps the game upright on the phone, as if it were still held
+// upright: the canvas turns a quarter turn the other way from the screen (turn: its CSS rotation,
+// in degrees; 0 when the phone is upright, or this isn't a phone).
+let turn = 0;
+function sideways() {
+  if (!touchOnly || !(window.innerWidth > window.innerHeight && window.innerHeight <= 600)) return 0;
+  const a = screen.orientation ? screen.orientation.angle : window.orientation;
+  return a === 270 || a === -90 ? 90 : -90; // (turned clockwise, or anticlockwise)
+}
 function wantTop() {
-  if (!(window.innerHeight > window.innerWidth && window.innerWidth <= 600)) return -1;
-  return Math.max(0, Math.round(((W * window.innerHeight) / window.innerWidth - H) / 2));
+  turn = sideways();
+  const vw = turn ? window.innerHeight : window.innerWidth,
+    vh = turn ? window.innerWidth : window.innerHeight;
+  if (!(vh > vw && vw <= 600)) return -1;
+  return Math.max(0, Math.round(((W * vh) / vw - H) / 2));
 }
 const topFor = (t) => (t >= 0 ? t : DESK_TOP);
 let tallNow = false;
@@ -2910,18 +3190,27 @@ function applyLayout() {
 }
 // Full screen: size the canvas to fill the screen exactly. Otherwise the page's CSS sizes it.
 function fitCanvas() {
+  const s = canvas.style;
   if (!tallNow) {
-    canvas.style.width = canvas.style.height = "";
+    s.width = s.height = s.position = s.left = s.top = s.transform = "";
     return;
   }
-  const k = Math.min(window.innerWidth / W, window.innerHeight / (H + 2 * TOP));
-  canvas.style.width = W * k + "px";
-  canvas.style.height = (H + 2 * TOP) * k + "px";
+  const vw = turn ? window.innerHeight : window.innerWidth,
+    vh = turn ? window.innerWidth : window.innerHeight;
+  const k = Math.min(vw / W, vh / (H + 2 * TOP));
+  s.width = W * k + "px";
+  s.height = (H + 2 * TOP) * k + "px";
+  // turned: pinned to the middle of the screen, then turned about its middle
+  if (turn) {
+    s.position = "fixed";
+    s.left = s.top = "50%";
+    s.transform = `translate(-50%, -50%) rotate(${turn}deg)`;
+  } else s.position = s.left = s.top = s.transform = "";
 }
 // Match the canvas's resolution to the screen pixels it covers, so the game is never blurry
 // (capped at about 3.2 million pixels, so a big phone screen doesn't make each frame too slow).
 function fitRes() {
-  const shown = canvas.getBoundingClientRect().width * (window.devicePixelRatio || 1);
+  const shown = canvas.offsetWidth * (window.devicePixelRatio || 1); // (its width before any turn)
   if (!shown) return;
   const cap = Math.sqrt(3.2e6 / (W * (H + 2 * TOP)));
   const res = Math.min(3, cap, Math.max(1, Math.ceil((shown / W) * 4) / 4)); // (in quarter steps)
@@ -2931,14 +3220,18 @@ function fitRes() {
   canvas.height = Math.round((H + 2 * TOP) * RES);
 }
 applyLayout();
-window.addEventListener("resize", () => {
+function onResize() {
   const t = wantTop();
   if (t >= 0 !== tallNow || topFor(t) !== TOP) applyLayout();
   else {
     fitCanvas();
     fitRes();
   }
-});
+}
+window.addEventListener("resize", onResize);
+// (turning a phone from one side straight to the other doesn't change the window's size)
+if (screen.orientation) screen.orientation.addEventListener("change", onResize);
+else window.addEventListener("orientationchange", onResize);
 
 // ---------- Main loop ----------
 let last = performance.now();
@@ -3107,7 +3400,17 @@ function helpKey(e, list) {
 // Where on the canvas (in its own pixels) a pointer is, and which button it's on (-1: none).
 function toCanvas(e) {
   const r = canvas.getBoundingClientRect();
-  return [((e.clientX - r.left) * W) / r.width, ((e.clientY - r.top) * (H + 2 * TOP)) / r.height - TOP];
+  if (!turn)
+    return [((e.clientX - r.left) * W) / r.width, ((e.clientY - r.top) * (H + 2 * TOP)) / r.height - TOP];
+  // turned on its side: undo the turn about the canvas's middle, then scale its unturned size
+  const a = (turn * Math.PI) / 180,
+    dx = e.clientX - (r.left + r.width / 2),
+    dy = e.clientY - (r.top + r.height / 2),
+    w = canvas.offsetWidth,
+    h = canvas.offsetHeight;
+  const lx = dx * Math.cos(a) + dy * Math.sin(a),
+    ly = -dx * Math.sin(a) + dy * Math.cos(a);
+  return [((lx + w / 2) * W) / w, ((ly + h / 2) * (H + 2 * TOP)) / h - TOP];
 }
 function buttonAt(list, [x, y]) {
   if (state === "help" && y < -TOP + HELP_HEAD) list = list.slice(0, 2); // (How to play: only Back and the menu button are up in its bar)

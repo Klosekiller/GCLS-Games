@@ -222,13 +222,18 @@ function playStudioCard(game) {
     if (t >= STUDIO_LIFT_AT + STUDIO_LIFT_MS) return finish(false);
 
     // sit exactly over the game's canvas (it can move or resize as the page lays out)
-    const r = game.getBoundingClientRect(),
+    // (a game that turns its canvas, like Shelf Stack on a phone on its side, gets the card turned
+    // the same way: it then measures the canvas before the turn and turns about its middle)
+    const box = game.getBoundingClientRect(),
+      spin = /rotate\([^)]*\)/.exec(game.style.transform),
+      r = spin ? { width: game.offsetWidth, height: game.offsetHeight } : box,
       dpr = window.devicePixelRatio || 1;
     Object.assign(cover.style, {
-      left: r.left + "px",
-      top: r.top + "px",
+      left: (spin ? box.left + box.width / 2 : box.left) + "px",
+      top: (spin ? box.top + box.height / 2 : box.top) + "px",
       width: r.width + "px",
       height: r.height + "px",
+      transform: spin ? "translate(-50%, -50%) " + spin[0] : "",
       borderRadius: getComputedStyle(game).borderRadius,
     });
     const pw = Math.round(r.width * dpr),
@@ -242,7 +247,14 @@ function playStudioCard(game) {
     const black = 1 - Math.min(1, Math.max(0, (t - STUDIO_LIFT_AT) / STUDIO_LIFT_MS));
     c.fillStyle = `rgba(0, 0, 0, ${black})`;
     c.fillRect(0, 0, r.width, r.height);
-    if (start !== null) drawStudioCard(c, t, r.width, r.height);
+    if (start !== null) {
+      // a game that gives its width in its own pixels (studioCard.gameWidth) has the card drawn
+      // in those, so it grows and shrinks with the game (Dewey Dash, which fills big windows)
+      const gw = studioCard.gameWidth && studioCard.gameWidth(),
+        k = gw > 0 ? r.width / gw : 1;
+      c.setTransform(dpr * k, 0, 0, dpr * k, 0, 0);
+      drawStudioCard(c, t, r.width / k, r.height / k);
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
